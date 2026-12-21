@@ -88,6 +88,8 @@
     <dependency>
       <groupId>com.cronutils</groupId>
       <artifactId>cron-utils</artifactId>
+      <!-- [helix] the Helix parent POMs do not manage cron-utils yet, so the fixed version is named here -->
+      <version>9.1.7</version>
       <!-- cron-utils version is managed centrally via the parent POM chain: dependencyManagement
            in the org root org.pentaho:pentaho-parent-pom (property cron-utils.version), inherited
            here through pentaho-ce-jar-parent-pom. 9.1.7+ pulls the fixed org.glassfish:jakarta.el
