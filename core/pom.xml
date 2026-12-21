@@ -80,6 +80,13 @@
       <scope>compile</scope>
     </dependency>
     <dependency>
+      <!-- [helix] RepositoryCleaner (used by RepositoryGcJob) moved to this module in Helix (CWBA-182) -->
+      <groupId>pentaho</groupId>
+      <artifactId>pentaho-platform-repository-jackrabbit2</artifactId>
+      <version>${project.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
       <groupId>pentaho</groupId>
       <artifactId>pentaho-versionchecker</artifactId>
       <version>${project.version}</version>
