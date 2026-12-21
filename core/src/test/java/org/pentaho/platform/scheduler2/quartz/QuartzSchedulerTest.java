@@ -328,6 +328,76 @@ public class QuartzSchedulerTest {
     assertEquals( validTrigger, result );
   }
 
+  // CWBA-503: a one-time schedule that has just run is deleted by Quartz. When that happens while getJobs() lists the
+  // schedules (the blockout check before every run does this), the listing must leave it out, not fail.
+
+  private static final String FINISHED_JOB_ID = "admin\tfinished\tuuid-1";
+  private static final String LIVE_JOB_ID = "admin\tlive\tuuid-2";
+
+  private static Trigger oneTimeTrigger( String jobId ) {
+    return TriggerBuilder.newTrigger().withIdentity( jobId, "admin" ).forJob( jobId, "admin" )
+      .startAt( new Date( System.currentTimeMillis() + 60_000L ) )
+      .withSchedule( SimpleScheduleBuilder.simpleSchedule().withRepeatCount( 0 ) ).build();
+  }
+
+  private static JobDetail jobDetail( String jobId ) {
+    return org.quartz.JobBuilder.newJob( BlockingQuartzJob.class ).withIdentity( jobId, "admin" )
+      .usingJobData( new JobDataMap( new HashMap<>( Collections.singletonMap( "k", "v" ) ) ) ).build();
+  }
+
+  private static QuartzScheduler schedulerOver( Scheduler quartz ) throws Exception {
+    when( quartz.getJobGroupNames() ).thenReturn( Collections.singletonList( "admin" ) );
+    when( quartz.getJobKeys( any() ) ).thenReturn( new java.util.LinkedHashSet<>(
+      Arrays.asList( new JobKey( FINISHED_JOB_ID, "admin" ), new JobKey( LIVE_JOB_ID, "admin" ) ) ) );
+    when( quartz.getTriggersOfJob( new JobKey( FINISHED_JOB_ID, "admin" ) ) )
+      .thenAnswer( unused -> Collections.singletonList( oneTimeTrigger( FINISHED_JOB_ID ) ) );
+    when( quartz.getTriggersOfJob( new JobKey( LIVE_JOB_ID, "admin" ) ) )
+      .thenAnswer( unused -> Collections.singletonList( oneTimeTrigger( LIVE_JOB_ID ) ) );
+    when( quartz.getJobDetail( new JobKey( LIVE_JOB_ID, "admin" ) ) ).thenReturn( jobDetail( LIVE_JOB_ID ) );
+    when( quartz.getTriggerState( any() ) ).thenReturn( Trigger.TriggerState.NORMAL );
+    SchedulerFactory factory = mock( SchedulerFactory.class );
+    when( factory.getScheduler() ).thenReturn( quartz );
+    QuartzScheduler scheduler = new QuartzScheduler();
+    scheduler.setQuartzSchedulerFactory( factory );
+    return scheduler;
+  }
+
+  @Test
+  public void testGetJobsLeavesOutAJobDeletedBeforeItsDetailsAreRead() throws Exception {
+    Scheduler quartz = mock( Scheduler.class );
+    QuartzScheduler scheduler = schedulerOver( quartz );
+    // listed, still has its trigger, but the job itself is already gone
+    when( quartz.getJobDetail( new JobKey( FINISHED_JOB_ID, "admin" ) ) ).thenReturn( null );
+
+    java.util.List<org.pentaho.platform.api.scheduler2.IJob> jobs = scheduler.getJobs( null );
+
+    assertEquals( 1, jobs.size() );
+    assertEquals( LIVE_JOB_ID, jobs.get( 0 ).getJobId() );
+  }
+
+  @Test
+  public void testGetJobsSurvivesAJobDeletedBetweenTwoReadsOfItsDetails() throws Exception {
+    Scheduler quartz = mock( Scheduler.class );
+    QuartzScheduler scheduler = schedulerOver( quartz );
+    // the first read still finds the job, every later read does not
+    when( quartz.getJobDetail( new JobKey( FINISHED_JOB_ID, "admin" ) ) )
+      .thenReturn( jobDetail( FINISHED_JOB_ID ) ).thenReturn( null );
+
+    java.util.List<org.pentaho.platform.api.scheduler2.IJob> jobs = scheduler.getJobs( null );
+
+    assertEquals( 2, jobs.size() );
+    assertEquals( LIVE_JOB_ID, jobs.get( 1 ).getJobId() );
+  }
+
+  @Test
+  public void testGetLastRunOfADeletedJobIsNull() throws Exception {
+    Scheduler quartz = mock( Scheduler.class );
+    QuartzScheduler scheduler = schedulerOver( quartz );
+    when( quartz.getJobDetail( new JobKey( FINISHED_JOB_ID, "admin" ) ) ).thenReturn( null );
+
+    assertNull( scheduler.getLastRun( oneTimeTrigger( FINISHED_JOB_ID ) ) );
+  }
+
   @Test
   public void testSetJobNextRun() {
     // Arrange
