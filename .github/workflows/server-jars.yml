@@ -1,7 +1,12 @@
-name: ci
+name: server-jars
 
 # Builds the scheduler plugin's core jar and runs its unit tests, for pull requests to helix/11.1 and pushes to it
-# (CWBA-503). Publishing the patched plugin to the registry the Pentaho Server build reads is not done here.
+# (CWBA-503).
+#
+# A push to helix/11.1 keeps the jar and its POM as the artifact "server-jars". rmansoor/pentaho-platform's
+# patched-libraries workflow publishes them to the registry the Pentaho Server build reads, and the server build puts the
+# jar over the stock one in the scheduler plugin's lib folder. Not published from here: that registry belongs to
+# pentaho-platform, and GitHub lets a workflow's own token publish Maven packages only to the workflow's own repository.
 
 on:
   push:
@@ -14,7 +19,7 @@ permissions:
   packages: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: server-jars-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -97,6 +102,19 @@ jobs:
         env:
           PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
         run: .github/ci-mvn.sh -B -ntp -pl core -am verify
+
+      - name: Collect the jar and its POM
+        run: |
+          mkdir server-jars
+          cp core/target/pentaho-scheduler-core-11.1.0.0-SNAPSHOT.jar server-jars/pentaho-scheduler-core.jar
+          cp core/pom.xml server-jars/pentaho-scheduler-core.pom
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-jars
+          path: server-jars/
+          retention-days: 90
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         if: always()
