@@ -96,6 +96,7 @@ public class DefaultSchedulerService implements ISchedulerService {
     LOGGER.debug( "Creating job with schedule " + trigger.toString() );
     try {
       IScheduler scheduler = getScheduler2();
+      checkOwnJob( scheduler, jobId );
       Map<String, Object> properJobParams = toProperMap( jobParams );
       scheduler.updateJob( jobId, properJobParams, trigger );
     } catch ( SchedulerException e ) {
@@ -137,6 +138,7 @@ public class DefaultSchedulerService implements ISchedulerService {
    */
   public void pauseJob( String jobId ) throws SchedulerException {
     IScheduler scheduler = getScheduler2();
+    checkOwnJob( scheduler, jobId );
     scheduler.pauseJob( jobId );
   }
 
@@ -158,6 +160,7 @@ public class DefaultSchedulerService implements ISchedulerService {
    */
   public void removeJob( String jobId ) throws SchedulerException {
     IScheduler scheduler = getScheduler2();
+    checkOwnJob( scheduler, jobId );
     scheduler.removeJob( jobId );
   }
 
@@ -174,6 +177,7 @@ public class DefaultSchedulerService implements ISchedulerService {
    */
   public void resumeJob( String jobId ) throws SchedulerException {
     IScheduler scheduler = getScheduler2();
+    checkOwnJob( scheduler, jobId );
     scheduler.resumeJob( jobId );
   }
 
@@ -199,6 +203,7 @@ public class DefaultSchedulerService implements ISchedulerService {
   public String updateJobSimpleTriggerWithJobName( String jobName, String jobId, Map<String, ParamValue> jobParams,
                                                    SimpleJobTrigger trigger )
     throws SchedulerException {
+    checkOwnJob( getScheduler2(), jobId );
     String newJobId = createJob( jobName, jobParams, trigger );
     removeJob( jobId );
     return newJobId;
@@ -210,6 +215,7 @@ public class DefaultSchedulerService implements ISchedulerService {
   public String updateJobComplexTriggerWithJobName( String jobName, String jobId, Map<String, ParamValue> jobParams,
                                                     ComplexJobTrigger trigger )
     throws SchedulerException {
+    checkOwnJob( getScheduler2(), jobId );
     String newJobId = createJob( jobName, jobParams, trigger );
     removeJob( jobId );
     return newJobId;
@@ -221,6 +227,22 @@ public class DefaultSchedulerService implements ISchedulerService {
   public void updateJobToUseComplexTrigger( String jobId, Map<String, ParamValue> jobParams, ComplexJobTrigger trigger )
     throws SchedulerException {
     updateJob( jobId, jobParams, trigger );
+  }
+
+  /**
+   * A schedule may be paused, resumed, changed or removed here only by its owner or by a caller with Administer
+   * Security, the same rule as run now in the REST service. A schedule that doesn't exist and one the caller may not
+   * touch give the same answer, so the answer doesn't tell whether an id exists.
+   */
+  private void checkOwnJob( IScheduler scheduler, String jobId ) throws SchedulerException {
+    IJob job = jobId == null ? null : scheduler.getJob( jobId );
+    IPentahoSession session = getPentahoSession();
+    boolean allowed = job != null
+      && ( getAuthorizationPolicy().isAllowed( ADMIN_PERM )
+        || ( session != null && session.getName() != null && session.getName().equals( job.getUserName() ) ) );
+    if ( !allowed ) {
+      throw new SchedulerException( "Job not found: " + jobId );
+    }
   }
 
   /**
