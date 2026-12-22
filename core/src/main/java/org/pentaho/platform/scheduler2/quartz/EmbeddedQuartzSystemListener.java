@@ -133,6 +133,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
           quartzDs = ds;
           useSharedClockJobStore( quartzProps );
           useBatchPickup( quartzProps );
+          useUniqueInstanceIds( quartzProps );
           quartzPropsUsed = quartzProps;
         }
         QuartzScheduler scheduler = (QuartzScheduler) PentahoSystem.get( IScheduler.class, "IScheduler2", null ); //$NON-NLS-1$
@@ -398,6 +399,19 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
     if ( SharedStoreChecks.isClustered( quartzProps ) ) {
       quartzProps.putIfAbsent( BATCH_MAX, "10" );
       quartzProps.putIfAbsent( BATCH_AHEAD, "1000" );
+    }
+  }
+
+  static final String INSTANCE_ID_GENERATOR = "org.quartz.scheduler.instanceIdGenerator.class";
+
+  /**
+   * CWBA-603: with a shared store and {@code instanceId = AUTO}, ids that differ between servers on one host too
+   * (see {@link HelixInstanceIdGenerator}). A generator set in quartz.properties is kept.
+   */
+  static void useUniqueInstanceIds( Properties quartzProps ) {
+    if ( SharedStoreChecks.isClustered( quartzProps )
+      && "AUTO".equals( quartzProps.getProperty( SharedStoreChecks.INSTANCE_ID, "" ).trim() ) ) {
+      quartzProps.putIfAbsent( INSTANCE_ID_GENERATOR, HelixInstanceIdGenerator.class.getName() );
     }
   }
 
