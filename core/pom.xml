@@ -14,6 +14,9 @@
 
   <properties>
     <maven-surefire-plugin.argLine>--add-opens=java.base/java.lang=ALL-UNNAMED</maven-surefire-plugin.argLine>
+    <!-- CWBA-601: identifies this build to the other servers sharing a schedule store -->
+    <maven.build.timestamp.format>yyyyMMddHHmmss</maven.build.timestamp.format>
+    <helix.scheduler.build>${maven.build.timestamp}</helix.scheduler.build>
   </properties>
 
   <dependencies>
@@ -281,6 +284,15 @@
   </dependencies>
 
   <build>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+      </resource>
+      <resource>
+        <directory>src/main/resources-filtered</directory>
+        <filtering>true</filtering>
+      </resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>com.mycila</groupId>
