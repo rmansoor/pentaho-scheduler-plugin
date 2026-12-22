@@ -105,6 +105,15 @@ public class LastRunFailuresTest {
   }
 
   @Test
+  public void aRunPutBackForLaterKeepsTheLastFailure() throws Exception {
+    failures.jobWasExecuted( run( job, T0, "Why.", true ), new JobExecutionException( "x" ) );
+    JobExecutionContext later = run( job, T0 + 60_000, null, true );
+    when( later.get( PerPersonRuns.DEFERRED ) ).thenReturn( Boolean.TRUE );
+    failures.jobWasExecuted( later, null );
+    assertEquals( T0, failures.all().get( job ).at );
+  }
+
+  @Test
   public void aRunThatWorksBeforeAnyFailureNeedsNoTable() throws Exception {
     failures.jobWasExecuted( run( job, T0, null, true ), null );
     assertTrue( failures.all().isEmpty() );
