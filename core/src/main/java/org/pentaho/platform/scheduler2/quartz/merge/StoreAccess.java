@@ -53,7 +53,8 @@ final class StoreAccess {
     js.setIsClustered( false );
     // the target may be in use by running servers: write under their row locks. Reads take no locks.
     js.setUseDBLocks( !readOnly );
-    js.setDriverDelegateClass( store.delegate );
+    // schedule data is written as JSON; data in the earlier format is read only through the allow-list (CWBA-613)
+    js.setDriverDelegateClass( org.pentaho.platform.scheduler2.quartz.jobdata.JsonJobData.counterpart( store.delegate ) );
     CascadingClassLoadHelper loader = new CascadingClassLoadHelper();
     loader.initialize();
     js.initialize( loader, new QuietSignaler() );

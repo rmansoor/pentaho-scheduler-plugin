@@ -129,6 +129,9 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
             logger.error( "The scheduler is not started: " + refused );
             return false;
           }
+          if ( !useJsonJobData( ds, quartzProps ) ) {
+            return false;
+          }
           clockCheck = ClockCheck.forStore( ds, quartzProps );
           quartzDs = ds;
           useSharedClockJobStore( quartzProps );
@@ -379,6 +382,37 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
 
   static final String JOB_STORE_CLASS = "org.quartz.jobStore.class";
   static final long PAUSE_POLL_MS = 5_000;
+
+  /**
+   * Schedule data is stored as JSON (CWBA-613): the configured database delegate is swapped for its JSON counterpart,
+   * and data an earlier release stored in Java's serialized format is converted once, its original bytes kept in
+   * {@value org.pentaho.platform.scheduler2.quartz.jobdata.SerializedJobDataConversion#BACKUP}. A failed conversion
+   * doesn't stop the scheduler: the old data stays readable through the allow-list, and the next start tries again.
+   *
+   * @return false if the scheduler must not start: the delegate can't store JSON
+   */
+  boolean useJsonJobData( DataSource ds, Properties quartzProps ) {
+    try {
+      org.pentaho.platform.scheduler2.quartz.jobdata.JsonJobData.useJsonDelegate( quartzProps );
+    } catch ( IllegalArgumentException e ) {
+      logger.error( "The scheduler is not started: " + e.getMessage() );
+      return false;
+    }
+    try {
+      org.pentaho.platform.scheduler2.quartz.jobdata.SerializedJobDataConversion.Result r =
+        org.pentaho.platform.scheduler2.quartz.jobdata.SerializedJobDataConversion.convert( ds, quartzProps );
+      if ( r.converted > 0 || r.unreadable > 0 ) {
+        logger.info( "Schedule data in the earlier format: " + r );
+      }
+      if ( r.unreadable > 0 ) {
+        logger.warn( r.unreadable + " stored schedule value(s) hold data that isn't allowed; those schedules won't run. "
+          + "See the warnings above for which ones." );
+      }
+    } catch ( SQLException | RuntimeException e ) {
+      logger.error( "Couldn't convert schedule data in the earlier format; it stays readable and is tried again at the next start", e );
+    }
+    return true;
+  }
 
   /** With a shared store, Quartz's JobStoreTX becomes {@link SharedClockJobStore} (CWBA-690); other classes stay. */
   static void useSharedClockJobStore( Properties quartzProps ) {
