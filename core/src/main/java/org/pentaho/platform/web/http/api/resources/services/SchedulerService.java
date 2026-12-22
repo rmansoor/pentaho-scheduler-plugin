@@ -350,7 +350,9 @@ public class SchedulerService implements ISchedulerServicePlugin {
   public Job triggerNow( String jobId ) throws SchedulerException {
     Job job = (Job) getJob( jobId );
 
-    if ( isScheduleAllowed() || isExecuteScheduleAllowed() || getSession().getName().equals( job.getUserName() ) ) {
+    // the owner, or someone allowed to administer security: being allowed to schedule isn't enough to run another
+    // person's schedule
+    if ( job != null && ( getSession().getName().equals( job.getUserName() ) || canAdminister() ) ) {
       getScheduler().triggerNow( jobId );
       // update job state
       job = (Job) getJob( jobId );
