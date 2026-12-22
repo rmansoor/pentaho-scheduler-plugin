@@ -25,6 +25,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Properties;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import javax.sql.DataSource;
 
@@ -62,6 +65,11 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
   String quartzPropertiesFile = DEFAULT_QUARTZ_PROPERTIES_FILE;
 
   private Log logger;
+
+  /** CWBA-690: with a shared schedule store, compares this server's clock with the database's. */
+  private ClockCheck clockCheck;
+  private ScheduledExecutorService clockTimer;
+  private Properties quartzPropsUsed;
 
   private static boolean useNewDatasourceService = false;
 
@@ -111,6 +119,9 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
             logger.error( "The scheduler is not started: " + refused );
             return false;
           }
+          clockCheck = ClockCheck.forStore( ds, quartzProps );
+          useSharedClockJobStore( quartzProps );
+          quartzPropsUsed = quartzProps;
         }
         QuartzScheduler scheduler = (QuartzScheduler) PentahoSystem.get( IScheduler.class, "IScheduler2", null ); //$NON-NLS-1$
         if ( logger.isDebugEnabled() ) {
@@ -197,7 +208,13 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
         if ( logger.isDebugEnabled() ) {
           logger.debug( "System has properly initialized. Starting the scheduler now" );
         }
-        startScheduler( scheduler );
+        if ( clockCheck != null && clockCheck.check( runsOf( scheduler ) ) == ClockCheck.State.STOPPED ) {
+          // CWBA-690: not picking up runs with a clock this far off; the timer starts it once the clock is right
+          clockCheck.holdUntilInTime();
+        } else {
+          startScheduler( scheduler );
+        }
+        startClockTimer( scheduler );
         if ( logger.isDebugEnabled() ) {
           logger.debug( "System has properly initialized. Finished starting the scheduler" );
         }
@@ -278,6 +295,52 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
     }
   }
 
+  static final String JOB_STORE_CLASS = "org.quartz.jobStore.class";
+
+  /** With a shared store, Quartz's JobStoreTX becomes {@link SharedClockJobStore} (CWBA-690); other classes stay. */
+  static void useSharedClockJobStore( Properties quartzProps ) {
+    if ( SharedStoreChecks.isClustered( quartzProps ) && org.quartz.impl.jdbcjobstore.JobStoreTX.class.getName().equals(
+      quartzProps.getProperty( JOB_STORE_CLASS, "" ).trim() ) ) {
+      quartzProps.setProperty( JOB_STORE_CLASS, SharedClockJobStore.class.getName() );
+    }
+  }
+
+  /** How the clock check stops and resumes this server picking up runs: Quartz's standby, as "Pause" does. */
+  ClockCheck.Runs runsOf( QuartzScheduler scheduler ) {
+    return new ClockCheck.Runs() {
+      @Override public boolean isPickingUp() throws org.quartz.SchedulerException {
+        return scheduler.getQuartzScheduler().isStarted() && !scheduler.getQuartzScheduler().isInStandbyMode();
+      }
+
+      @Override public void stopPickingUp() throws Exception {
+        scheduler.pause();
+      }
+
+      @Override public void resumePickingUp() throws Exception {
+        startScheduler( scheduler );
+      }
+    };
+  }
+
+  private void startClockTimer( QuartzScheduler scheduler ) {
+    if ( clockCheck == null || clockTimer != null ) {
+      return;
+    }
+    long every = Long.parseLong( String.valueOf( quartzPropsUsed.getProperty( SharedStoreChecks.CHECKIN_INTERVAL,
+      "7500" ) ).trim() );
+    clockTimer = Executors.newSingleThreadScheduledExecutor( r -> {
+      Thread t = new Thread( r, "helix-scheduler-clock-check" );
+      t.setDaemon( true );
+      return t;
+    } );
+    ClockCheck.Runs runs = runsOf( scheduler );
+    clockTimer.scheduleWithFixedDelay( () -> clockCheck.check( runs ), every, every, TimeUnit.MILLISECONDS );
+  }
+
+  public ClockCheck getClockCheck() {
+    return clockCheck;
+  }
+
   private IDBDatasourceService getQuartzDatasourceService( IPentahoSession session ) throws ObjectFactoryException {
     //
     // Our new datasource stuff is provided for running queries and acquiring data. It is
@@ -336,6 +399,10 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
    * @see org.pentaho.core.system.IPentahoSystemListener#shutdown()
    */
   public void shutdown() {
+    if ( clockTimer != null ) {
+      clockTimer.shutdownNow();
+      clockTimer = null;
+    }
     try {
       QuartzScheduler scheduler = (QuartzScheduler) PentahoSystem.get( IScheduler.class, "IScheduler2", null ); //$NON-NLS-1$
       scheduler.getQuartzScheduler().shutdown();
