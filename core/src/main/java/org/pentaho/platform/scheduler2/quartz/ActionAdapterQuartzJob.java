@@ -108,6 +108,24 @@ public class ActionAdapterQuartzJob implements Job {
     invokeAction( actionClass, actionId, actionUser, context, params );
   }
 
+  /**
+   * CWBA-607: the due time of this run, in milliseconds, for the action only; for a run Quartz runs again after its
+   * server died, the original due time. A pipeline handed to the run service names its run by schedule and due time, so
+   * the same due time can't start a second run. Never stored with the schedule.
+   */
+  public static final String DUE_TIME = "ActionAdapterQuartzJob-DueTime";
+
+  static Map<String, Object> invokeParams( final Map<String, Object> params, final JobExecutionContext context ) {
+    Map<String, Object> out = getSerializableMap( params );
+    long due = RunJournal.dueTime( context );
+    if ( due > 0 ) {
+      out.put( DUE_TIME, String.valueOf( due ) );
+    } else {
+      out.remove( DUE_TIME );
+    }
+    return out;
+  }
+
   private static Map<String, Object> getSerializableMap( final Map<String, Object> originalMap ) {
     //This map is no longer serializeable
     final Map<String, Object> serializableMap = new HashMap<>( );
@@ -178,7 +196,7 @@ public class ActionAdapterQuartzJob implements Job {
     }
 
     // Invoke the action and get the status of the invocation
-    final IActionInvokeStatus status = actionInvoker.invokeAction( actionBean, actionUser, getSerializableMap( params ) );
+    final IActionInvokeStatus status = actionInvoker.invokeAction( actionBean, actionUser, invokeParams( params, context ) );
 
     // Status may not be available for remote execution, which is expected
     if ( status == null ) {
