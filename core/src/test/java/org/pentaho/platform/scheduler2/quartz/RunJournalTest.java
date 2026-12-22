@@ -120,6 +120,20 @@ public class RunJournalTest {
     assertEquals( RunJournal.FAILED, a.find( job, T0 + 5_000 ).state );
   }
 
+  @Test
+  public void aRunPutBackForLaterIsWrittenAsWaitingAndNotRunAgain() throws Exception {
+    // CWBA-713: its owner already had their limit of background runs going (CWBA-482)
+    RunJournal a = server( "a" );
+    JobExecutionContext waiting = run( T0, false, 0 );
+    when( waiting.get( PerPersonRuns.DEFERRED ) ).thenReturn( Boolean.TRUE );
+    a.jobToBeExecuted( waiting );
+    a.jobWasExecuted( waiting, null );
+    assertEquals( RunJournal.WAITING, a.find( job, T0 ).state );
+
+    RunJournal b = server( "b" );
+    assertTrue( "its later run is a job of its own", b.finished( run( T0 + 18_000, true, T0 ) ) );
+  }
+
   /** Spike CWBA-600 test 2: a run that finished 1 ms before its server was killed was run again. */
   @Test
   public void aRunThatHadFinishedIsNotRunAgain() throws Exception {

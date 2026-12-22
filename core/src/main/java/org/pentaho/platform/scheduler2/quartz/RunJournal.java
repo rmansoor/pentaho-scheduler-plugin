@@ -36,7 +36,8 @@ import java.util.function.LongSupplier;
  * {@code <prefix>HELIX_RUNS}, made when missing, kept {@link SkippedRuns#KEEP_DAYS} days.
  *
  * <ul>
- *   <li>A run is written as RUNNING when it starts and DONE or FAILED when it ends, each in its own transaction.</li>
+ *   <li>A run is written as RUNNING when it starts and DONE or FAILED when it ends, each in its own transaction. A run
+ *   put back because its owner already had their limit of background runs going (CWBA-482) ends as WAITING.</li>
  *   <li>When a server stops checking in, Quartz runs its cut-off runs again on another server (schedules request
  *   recovery, decided 2026-12-22). That run keeps the original due time; before it starts, {@link #finished} tells
  *   whether the original run had in fact finished (it can end just before its server dies, which Quartz can't tell),
@@ -52,6 +53,8 @@ public class RunJournal implements JobListener {
   public static final String DONE = "DONE";
   public static final String FAILED = "FAILED";
   public static final String INTERRUPTED = "INTERRUPTED";
+  /** Put back for later by {@link PerPersonRuns}: it didn't run here, and its later run is a job of its own. */
+  public static final String WAITING = "WAITING";
 
   /** One run. */
   public static final class Run {
@@ -122,7 +125,8 @@ public class RunJournal implements JobListener {
       return false;
     }
     Run run = find( context.getJobDetail().getKey(), dueTime( context ) );
-    return run != null && ( DONE.equals( run.state ) || FAILED.equals( run.state ) );
+    // a run put back has handed its work to a later run: running it again would run it twice
+    return run != null && ( DONE.equals( run.state ) || FAILED.equals( run.state ) || WAITING.equals( run.state ) );
   }
 
   @Override
@@ -149,7 +153,7 @@ public class RunJournal implements JobListener {
       try ( PreparedStatement s = c.prepareStatement( "UPDATE " + table() + " SET ENDED = ?, STATE = ? WHERE"
         + " SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND DUE_TIME = ?" ) ) {
         s.setLong( 1, clock.getAsLong() );
-        s.setString( 2, error == null ? DONE : FAILED );
+        s.setString( 2, context.get( PerPersonRuns.DEFERRED ) != null ? WAITING : error == null ? DONE : FAILED );
         s.setString( 3, schedName );
         s.setString( 4, job.getName() );
         s.setString( 5, job.getGroup() );

@@ -108,22 +108,39 @@ public class LastRunFailures implements JobListener {
 
   @Override
   public void jobWasExecuted( JobExecutionContext context, JobExecutionException error ) {
-    JobKey job = context.getJobDetail().getKey();
     if ( context.get( PerPersonRuns.DEFERRED ) != null ) {
       return; // CWBA-482: put back for later, neither failed nor worked
     }
+    // CWBA-713: a run put back from a schedule that runs again is that schedule's run
+    JobKey original = originalOf( context );
+    JobKey job = original != null ? original : context.getJobDetail().getKey();
     try {
       if ( error == null ) {
         forget( job );
       } else {
         Object reason = context.get( REASON );
         failed( job, context.getFireTime() == null ? clock.getAsLong() : context.getFireTime().getTime(),
-          reason instanceof String ? (String) reason : null, wontRunAgain( context.getTrigger() ),
+          reason instanceof String ? (String) reason : null, original == null && wontRunAgain( context.getTrigger() ),
           nameOf( job ), inputFileOf( context ) );
       }
     } catch ( SQLException | RuntimeException e ) {
       // never the run's failure: only that the note couldn't be kept
       logger.warn( "Couldn't keep the result of the last run of " + job + ": " + e.getMessage() );
+    }
+  }
+
+  /** The schedule a put-back run came from, when that schedule runs again (CWBA-482's {@link PerPersonRuns}). */
+  static JobKey originalOf( JobExecutionContext context ) {
+    try {
+      Object of = context.getMergedJobDataMap() == null ? null
+        : context.getMergedJobDataMap().get( PerPersonRuns.RETRY_OF );
+      if ( of == null || String.valueOf( of ).isEmpty() ) {
+        return null;
+      }
+      String id = String.valueOf( of );
+      return new JobKey( id, QuartzJobKey.parse( id ).getUserName() );
+    } catch ( Exception e ) {
+      return null;
     }
   }
 

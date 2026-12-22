@@ -114,6 +114,25 @@ public class LastRunFailuresTest {
   }
 
   @Test
+  public void aPutBackRunsFailureIsNotedOnTheScheduleItCameFrom() throws Exception {
+    // CWBA-713: the one-time job a run was put back as (CWBA-482) stands for the schedule
+    JobKey putBack = new JobKey( "suzy\tSales\t7", "suzy" );
+    JobExecutionContext run = run( putBack, T0, "Why.", false );
+    run.getMergedJobDataMap().put( PerPersonRuns.RETRY_OF, job.getName() );
+    failures.jobWasExecuted( run, new JobExecutionException( "x" ) );
+    Map<JobKey, LastRunFailures.Failure> all = failures.all();
+    assertEquals( 1, all.size() );
+    LastRunFailures.Failure f = all.get( job );
+    assertEquals( "Why.", f.reason );
+    assertFalse( "the schedule runs again", f.once );
+
+    JobExecutionContext worked = run( putBack, T0 + 60_000, null, false );
+    worked.getMergedJobDataMap().put( PerPersonRuns.RETRY_OF, job.getName() );
+    failures.jobWasExecuted( worked, null );
+    assertTrue( failures.all().isEmpty() );
+  }
+
+  @Test
   public void aRunThatWorksBeforeAnyFailureNeedsNoTable() throws Exception {
     failures.jobWasExecuted( run( job, T0, null, true ), null );
     assertTrue( failures.all().isEmpty() );
