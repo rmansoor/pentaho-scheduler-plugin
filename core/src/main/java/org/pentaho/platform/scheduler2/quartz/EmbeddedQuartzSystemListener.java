@@ -220,6 +220,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
         if ( logger.isDebugEnabled() ) {
           logger.debug( "System has properly initialized. Starting the scheduler now" );
         }
+        watchFailedRuns( scheduler );
         if ( clockCheck == null ) {
           startScheduler( scheduler );
         } else {
@@ -406,6 +407,26 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
       return scheduler.getQuartzScheduler().getSchedulerInstanceId();
     } catch ( org.quartz.SchedulerException e ) {
       throw new IllegalStateException( e );
+    }
+  }
+
+  /**
+   * CWBA-504: keeps each schedule's failed last run, and why, in the schedule store, on one server or several. Without a
+   * database store there is nowhere to keep it, and nothing is shown.
+   */
+  private void watchFailedRuns( QuartzScheduler scheduler ) {
+    if ( quartzDs == null || quartzPropsUsed == null ) {
+      return;
+    }
+    try {
+      LastRunFailures failures = new LastRunFailures( quartzDs::getConnection,
+        quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),
+        quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim(),
+        () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
+      scheduler.getQuartzScheduler().getListenerManager().addJobListener( failures );
+      scheduler.setLastRunFailures( failures );
+    } catch ( org.quartz.SchedulerException | RuntimeException e ) {
+      logger.warn( "Failed scheduled runs won't be shown in the console: " + e.getMessage() );
     }
   }
 

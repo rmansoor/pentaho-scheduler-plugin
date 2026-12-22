@@ -95,6 +95,31 @@ public class ActionAdapterQuartzJobTest {
     }
   }
 
+  /** An action that says why it failed (CWBA-504). */
+  public abstract static class Explains implements IAction {
+    public String getFailureReason() {
+      return "This data can't be opened.";
+    }
+  }
+
+  @Test
+  public void aFailedRunLeavesTheActionsReasonForTheListeners() throws Exception {
+    IAction action = mock( Explains.class, Mockito.CALLS_REAL_METHODS );
+    IActionInvoker actionInvoker = mock( IActionInvoker.class );
+    IActionInvokeStatus status = mock( IActionInvokeStatus.class );
+    when( status.isExecutionSuccessful() ).thenReturn( false );
+    when( actionInvoker.invokeAction( eq( action ), eq( ACTION_USER ), any() ) ).thenReturn( status );
+    JobExecutionContext context = context();
+
+    try ( StaticMocks staticMocks = new StaticMocks() ) {
+      staticMocks.actionUtil.when( () -> ActionUtil.createActionBean( null, ACTION_ID ) ).thenReturn( action );
+      testJob( actionInvoker ).invokeAction( null, ACTION_ID, ACTION_USER, context, new HashMap<>() );
+      org.junit.Assert.fail( "the run failed" );
+    } catch ( JobExecutionException expected ) {
+      verify( context ).put( LastRunFailures.REASON, "This data can't be opened." );
+    }
+  }
+
   @Test
   public void invokeActionPassesScheduledFireTimeToBlockoutActions() throws Exception {
     Date scheduledFireTime = new Date();

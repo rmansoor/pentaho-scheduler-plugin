@@ -193,6 +193,10 @@ public class ActionAdapterQuartzJob implements Job {
     // Some of the ktr/kjb execution failures are not thrown as exception as scheduler might try them again.
     // To resolve this, the errors are flagged. If the execution status returns false, then it throws the
     // exception
+    if ( !status.isExecutionSuccessful() || status.getThrowable() != null ) {
+      // CWBA-504: the action's own reason in plain words, for the schedule's owner (LastRunFailures)
+      context.put( LastRunFailures.REASON, FailureReasons.of( actionBean ) );
+    }
     if ( !status.isExecutionSuccessful() ) {
       // throw job exception
       throw new JobExecutionException( Messages.getInstance().getActionFailedToExecute( actionBean //$NON-NLS-1$
