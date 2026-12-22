@@ -19,6 +19,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeNotNull;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -49,7 +50,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Before;
 import org.junit.Test;
 import org.pentaho.platform.scheduler2.quartz.QuartzSchedulerAvailability;
-import org.pentaho.platform.web.http.api.resources.CloudOutputStreamProvider;
 import org.pentaho.platform.web.http.api.resources.RepositoryFileStreamProvider;
 import org.quartz.JobDataMap;
 
@@ -114,7 +114,6 @@ public class JobDataFormatTest {
     m.put( "unmodifiable", Collections.unmodifiableMap( new HashMap<>( Map.of( "u", 1 ) ) ) );
     RepositoryFileStreamProvider out = new RepositoryFileStreamProvider( "/public/in.prpt", "/home/a/out.*", true, "yyyy-MM-dd" );
     m.put( "ActionAdapterQuartzJob-StreamProvider", out );
-    m.put( "cloud", new CloudOutputStreamProvider( "/public/in.prpt", "/home/a/out.*", false, null, "c-1", "reports", "Daily" ) );
     return new JobDataMap( m );
   }
 
@@ -145,10 +144,36 @@ public class JobDataFormatTest {
     assertEquals( "/home/a/out.*", out.getOutputFilePath() );
     assertEquals( "yyyy-MM-dd", out.getAppendDateFormat() );
     assertTrue( out.autoCreateUniqueFilename() );
-    CloudOutputStreamProvider cloud = (CloudOutputStreamProvider) a.get( "cloud" );
-    assertEquals( "cloud:c-1/reports", cloud.getTarget() );
     // the same bytes again: stable, so an unchanged schedule is stored the same way
     assertArrayEquals( json, JobDataFormat.write( after ) );
+  }
+
+  static final String CLOUD = "org.pentaho.platform.web.http.api.resources.CloudOutputStreamProvider";
+
+  /** A cloud output target, when the platform has it (CWBA-377); else {@code null}. */
+  static Object cloudTarget() throws Exception {
+    Class<?> type;
+    try {
+      type = Class.forName( CLOUD );
+    } catch ( ClassNotFoundException e ) {
+      return null;
+    }
+    return type.getConstructor( String.class, String.class, boolean.class, String.class, String.class, String.class,
+      String.class ).newInstance( "/public/in.prpt", "/home/a/out.*", false, null, "c-1", "reports", "Daily" );
+  }
+
+  @Test
+  public void aCloudOutputTargetComesBackTheSame() throws Exception {
+    Object cloud = cloudTarget();
+    assumeNotNull( cloud );
+    JobDataMap before = everyKind();
+    before.put( "cloud", cloud );
+    Object after = JobDataFormat.read( JobDataFormat.write( before ) );
+    assertTrue( SameValue.same( before, after ) );
+    Object back = ( (JobDataMap) after ).get( "cloud" );
+    assertEquals( CLOUD, back.getClass().getName() );
+    assertEquals( "cloud:c-1/reports", back.getClass().getMethod( "getTarget" ).invoke( back ) );
+    assertTrue( SameValue.same( before, JobDataFormat.read( serialize( before ) ) ) );
   }
 
   @Test
