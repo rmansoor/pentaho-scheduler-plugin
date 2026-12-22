@@ -1572,6 +1572,8 @@ public class QuartzScheduler implements IScheduler {
    */
   /** CWBA-604: with a shared schedule store, pause and resume apply to every server; {@code null} otherwise. */
   private volatile ClusterPause clusterPause;
+  /** CWBA-603: false on a server set not to run schedules (shared store only). */
+  private volatile boolean runsSchedules = true;
 
   /** CWBA-608: with a shared schedule store, what the console shows about it; {@code null} otherwise. */
   private volatile SharedStoreStatus sharedStoreStatus;
@@ -1588,6 +1590,15 @@ public class QuartzScheduler implements IScheduler {
     return clusterPause;
   }
 
+  /** CWBA-603: whether this server runs schedules; see {@link RunSchedulesSwitch}. */
+  public void setRunsSchedules( boolean runsSchedules ) {
+    this.runsSchedules = runsSchedules;
+  }
+
+  public boolean isRunsSchedules() {
+    return runsSchedules;
+  }
+
   public void setClusterPause( ClusterPause clusterPause ) {
     this.clusterPause = clusterPause;
   }
@@ -1598,6 +1609,10 @@ public class QuartzScheduler implements IScheduler {
       ClusterPause pause = clusterPause;
       if ( pause != null && pause.isPaused() ) {
         schedulerStatus = SchedulerStatus.PAUSED;
+      } else if ( pause != null && !runsSchedules ) {
+        // CWBA-603: this server never runs schedules; the shared store's other servers do, so users here see the
+        // shared scheduler's state, not this server's standby
+        schedulerStatus = SchedulerStatus.RUNNING;
       } else if ( getQuartzScheduler().isInStandbyMode() ) {
         schedulerStatus = SchedulerStatus.PAUSED;
       } else if ( getQuartzScheduler().isStarted() ) {
