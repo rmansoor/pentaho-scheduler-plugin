@@ -106,6 +106,11 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
 
           DataSource ds = datasourceService.getDataSource( dsName );
           result = verifyQuartzIsConfigured( ds );
+          String refused = checkSharedStore( ds, quartzProps );
+          if ( refused != null ) {
+            logger.error( "The scheduler is not started: " + refused );
+            return false;
+          }
         }
         QuartzScheduler scheduler = (QuartzScheduler) PentahoSystem.get( IScheduler.class, "IScheduler2", null ); //$NON-NLS-1$
         if ( logger.isDebugEnabled() ) {
@@ -256,6 +261,21 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
       conn.close();
     }
     return quartzIsConfigured;
+  }
+
+  /**
+   * With a schedule store that several servers share ({@code isClustered = true}), checks the settings and the store
+   * and adds Quartz's missing lock rows (CWBA-601); does nothing otherwise.
+   *
+   * @return why the scheduler must not start, or {@code null}
+   */
+  protected String checkSharedStore( DataSource ds, Properties quartzProps ) throws SQLException {
+    if ( !SharedStoreChecks.isClustered( quartzProps ) ) {
+      return null;
+    }
+    try ( Connection conn = ds.getConnection() ) {
+      return SharedStoreChecks.check( quartzProps, conn, System.currentTimeMillis() );
+    }
   }
 
   private IDBDatasourceService getQuartzDatasourceService( IPentahoSession session ) throws ObjectFactoryException {
