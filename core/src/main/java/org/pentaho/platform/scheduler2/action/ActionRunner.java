@@ -158,6 +158,7 @@ public class ActionRunner implements IActionRunner {
 
     boolean waitForFileCreated = false;
     OutputStream stream = null;
+    DeferredOutputStream deferred = null;
 
     if ( streamProvider != null ) {
       actionParams.remove( "inputStream" );
@@ -182,6 +183,8 @@ public class ActionRunner implements IActionRunner {
 
       stream = streamProvider.getOutputStream();
       if ( stream instanceof ISourcesStreamEvents ) {
+        // CWBA-433: a repository output; it is stored only after a good run
+        deferred = new DeferredOutputStream( stream );
         ( (ISourcesStreamEvents) stream ).addListener( new IStreamListener() {
           public void fileCreated( final String filePath ) {
             synchronized ( lock ) {
@@ -200,13 +203,29 @@ public class ActionRunner implements IActionRunner {
         } );
         waitForFileCreated = true;
       }
-      actionParams.put( "outputStream", stream );
+      actionParams.put( "outputStream", deferred != null ? deferred : stream );
       actionHarness.setValues( actionParams );
     }
 
-    actionBean.execute();
-    executionStatus = actionBean.isExecutionSuccessful();
-    if ( stream != null ) {
+    try {
+      actionBean.execute();
+      executionStatus = actionBean.isExecutionSuccessful();
+    } catch ( Exception | Error e ) {
+      if ( deferred != null ) {
+        // CWBA-433: a run that failed halfway stores nothing and replaces nothing
+        deferred.discard();
+      }
+      throw e;
+    }
+    if ( deferred != null ) {
+      if ( executionStatus ) {
+        deferred.commit();
+      } else {
+        // CWBA-433: the action said the run failed: its output is not stored, and there is no file to wait for
+        deferred.discard();
+        waitForFileCreated = false;
+      }
+    } else if ( stream != null ) {
       IOUtils.closeQuietly( stream );
     }
 
