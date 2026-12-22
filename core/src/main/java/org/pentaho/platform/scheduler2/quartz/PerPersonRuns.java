@@ -51,8 +51,8 @@ public final class PerPersonRuns {
 
   private static final Log logger = LogFactory.getLog( PerPersonRuns.class );
 
-  /** In pentaho.xml: {@code <scheduler><per-person-background-runs>2</...>}. Per server. */
-  public static final String SETTING = "scheduler/per-person-background-runs";
+  /** In pentaho.xml: {@code <scheduler.per-person-background-runs>2</scheduler.per-person-background-runs>}. Per server. */
+  public static final String SETTING = "scheduler.per-person-background-runs";
   static final int DEFAULT_LIMIT = 2;
   static final String METHOD = "isLimitedPerPerson";
   /** On a put-back run: the cap it waited for, for the console's "Waiting: you already have N runs going". */
