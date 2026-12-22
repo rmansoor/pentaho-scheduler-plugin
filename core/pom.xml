@@ -80,13 +80,6 @@
       <scope>compile</scope>
     </dependency>
     <dependency>
-      <!-- [helix] RepositoryCleaner (used by RepositoryGcJob) moved to this module in Helix (CWBA-182) -->
-      <groupId>pentaho</groupId>
-      <artifactId>pentaho-platform-repository-jackrabbit2</artifactId>
-      <version>${project.version}</version>
-      <scope>provided</scope>
-    </dependency>
-    <dependency>
       <groupId>pentaho</groupId>
       <artifactId>pentaho-versionchecker</artifactId>
       <version>${project.version}</version>
@@ -248,6 +241,36 @@
       <artifactId>pentaho-platform-extensions</artifactId>
       <version>${platform.version}</version>
       <scope>compile</scope>
+      <!-- [helix] Dependencies of the platform that the scheduler does not use and that no registry our CI reads has:
+           Sun JAI and the SAP / LucidDB drivers (proprietary, left out of the registry on purpose) and
+           helix-security-web (not published). The server ships them itself; this plugin's zip takes only its own
+           jar and Quartz, so leaving them out changes nothing in what is built. -->
+      <exclusions>
+        <exclusion>
+          <groupId>com.sun</groupId>
+          <artifactId>jai_codec</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>com.sun</groupId>
+          <artifactId>jai_core</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>com.sap</groupId>
+          <artifactId>sapdbc</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>ascsapjco3wrp</groupId>
+          <artifactId>ascsapjco3wrp</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>luciddb</groupId>
+          <artifactId>LucidDbClient-minimal</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>pentaho</groupId>
+          <artifactId>helix-security-web</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
     <!-- endregion -->
   </dependencies>
