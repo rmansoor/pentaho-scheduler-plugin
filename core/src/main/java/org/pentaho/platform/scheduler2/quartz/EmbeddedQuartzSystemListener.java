@@ -243,6 +243,14 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
           noOverlap.setClusterPause( clusterPause );
           scheduler.setClusterPause( clusterPause );
           versionCheck = VersionCheck.forStore( quartzDs, quartzPropsUsed, () -> instanceIdOf( scheduler ) );
+          scheduler.setSharedStoreStatus( new SharedStoreStatus( instanceIdOf( scheduler ), clockCheck, versionCheck,
+            noOverlap.skippedRuns(), clusterPause, gate, () -> {
+              try {
+                return runsOf( scheduler ).isPickingUp();
+              } catch ( Exception e ) {
+                return false;
+              }
+            }, System::currentTimeMillis ) );
           clockCheck.check( gate.forReason( "clock" ) );
           versionCheck.check( gate.forReason( VersionCheck.REASON ) );
           if ( gate.startIfFree() ) {

@@ -21,6 +21,15 @@ import org.apache.commons.logging.LogFactory;
 import org.codehaus.enunciate.Facet;
 import org.codehaus.enunciate.jaxrs.ResponseCode;
 import org.codehaus.enunciate.jaxrs.StatusCodes;
+import org.pentaho.platform.api.engine.IAuthorizationPolicy;
+import org.pentaho.platform.api.scheduler2.IScheduler;
+import org.pentaho.platform.api.scheduler2.LastSkipped;
+import org.pentaho.platform.scheduler2.quartz.QuartzScheduler;
+import org.pentaho.platform.scheduler2.quartz.SharedStoreStatus;
+import org.pentaho.platform.security.policy.rolebased.actions.AdministerSecurityAction;
+import org.quartz.JobKey;
+import jakarta.ws.rs.PathParam;
+import java.util.Map;
 import org.pentaho.platform.api.repository2.unified.UnifiedRepositoryException;
 import org.pentaho.platform.api.repository2.unified.webservices.RepositoryFileDto;
 import org.pentaho.platform.api.scheduler2.IJob;
@@ -481,7 +490,7 @@ public class SchedulerResource implements ISchedulerResource {
   public JobWrapper getJobs(@DefaultValue( "false" ) @QueryParam( "asCronString" ) Boolean asCronString ) {
     logDeprecationWarning( "GET", "/jobs" );
     try {
-      return new JobWrapper( ( List<Job> ) ( List<?> ) schedulerService.getJobs() );
+      return new JobWrapper( withLastSkipped( ( List<Job> ) ( List<?> ) schedulerService.getJobs() ) );
     } catch ( Exception e ) {
       throw new RuntimeException( e );
     }
@@ -591,7 +600,7 @@ public class SchedulerResource implements ISchedulerResource {
   public JobWrapper getAllJobs() {
     logDeprecationWarning( "GET", "/getJobs" );
     try {
-      return new JobWrapper( ( List<Job> ) ( List<?> ) schedulerService.getJobs() );
+      return new JobWrapper( withLastSkipped( ( List<Job> ) ( List<?> ) schedulerService.getJobs() ) );
     } catch ( Exception e ) {
       throw new RuntimeException( e );
     }
@@ -1683,6 +1692,102 @@ public class SchedulerResource implements ISchedulerResource {
     }
 
     return repositoryFileDtoList;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // CWBA-608: a schedule store several servers share. Older servers answer 404 for these paths.
+
+  /** The shared store's status, or {@code null} when this server's store isn't shared. */
+  protected SharedStoreStatus sharedStoreStatus() {
+    IScheduler scheduler = schedulerService.getScheduler();
+    return scheduler instanceof QuartzScheduler ? ( (QuartzScheduler) scheduler ).getSharedStoreStatus() : null;
+  }
+
+  protected boolean canAdministerSecurity() {
+    IAuthorizationPolicy policy = PentahoSystem.get( IAuthorizationPolicy.class );
+    return policy != null && policy.isAllowed( AdministerSecurityAction.NAME );
+  }
+
+  /** Sets each job's latest skipped due time, from one query; jobs are returned unchanged when that fails. */
+  protected List<Job> withLastSkipped( List<Job> jobs ) {
+    SharedStoreStatus status = sharedStoreStatus();
+    if ( status == null || jobs == null || jobs.isEmpty() ) {
+      return jobs;
+    }
+    try {
+      Map<JobKey, Map<String, Object>> last = status.lastSkipped();
+      for ( Job job : jobs ) {
+        Map<String, Object> l = last.get( new JobKey( job.getJobId(), job.getUserName() ) );
+        if ( l != null ) {
+          job.setLastSkipped( new LastSkipped( (String) l.get( "kind" ), (Long) l.get( "at" ) ) );
+        }
+      }
+    } catch ( Exception e ) {
+      logger.warn( "Couldn't read the schedules' skipped runs: " + e.getMessage() );
+    }
+    return jobs;
+  }
+
+  /**
+   * A schedule's due times that didn't run, newest first: {@code {events:[{at, kind, server, detail}]}} with kind
+   * SKIPPED_OVERLAP, MISSED or SKIPPED_PAUSED. Empty when the store isn't shared; 404 when the schedule isn't there or
+   * isn't the caller's (administrators see all).
+   */
+  @GET
+  @Path( "/jobs/{jobId}/events" )
+  @Produces( APPLICATION_JSON )
+  @Facet( name = "Unsupported" )
+  public Response getJobEvents( @PathParam( "jobId" ) String jobId,
+                                @DefaultValue( "50" ) @QueryParam( "limit" ) int limit ) {
+    return jobEvents( jobId, limit );
+  }
+
+  /** As {@link #getJobEvents}, with the id as a query parameter (ids with "/" in them can't go in the path). */
+  @GET
+  @Path( "/jobEvents" )
+  @Produces( APPLICATION_JSON )
+  @Facet( name = "Unsupported" )
+  public Response getJobEventsByQuery( @QueryParam( "jobId" ) String jobId,
+                                       @DefaultValue( "50" ) @QueryParam( "limit" ) int limit ) {
+    return jobEvents( jobId, limit );
+  }
+
+  protected Response jobEvents( String jobId, int limit ) {
+    IJob job;
+    try {
+      job = jobId == null ? null : schedulerService.getJobInfo( jobId );
+    } catch ( Exception e ) { // not found, or not the caller's
+      job = null;
+    }
+    if ( job == null ) {
+      return buildStatusResponse( Status.NOT_FOUND );
+    }
+    SharedStoreStatus status = sharedStoreStatus();
+    try {
+      Object body = status == null ? Map.of( "events", List.of() )
+        : status.events( new JobKey( job.getJobId(), job.getUserName() ), limit );
+      return buildStatusResponse( Status.OK, body );
+    } catch ( Exception e ) {
+      logger.error( "Couldn't read the skipped runs of " + jobId + ": " + e.getMessage(), e );
+      return buildStatusResponse( Status.INTERNAL_SERVER_ERROR );
+    }
+  }
+
+  /**
+   * The shared schedule store as the Admin page shows it: this server's clock, version and holds, the other servers'
+   * versions, and the pause for all servers. {@code {clustered:false}} when the store isn't shared. Administer
+   * Security only (403 otherwise).
+   */
+  @GET
+  @Path( "/cluster/health" )
+  @Produces( APPLICATION_JSON )
+  @Facet( name = "Unsupported" )
+  public Response getClusterHealth() {
+    if ( !canAdministerSecurity() ) {
+      return buildStatusResponse( FORBIDDEN );
+    }
+    SharedStoreStatus status = sharedStoreStatus();
+    return buildStatusResponse( Status.OK, status == null ? SharedStoreStatus.notClustered() : status.health() );
   }
 
   protected Response buildOkResponse( Object entity ) {
