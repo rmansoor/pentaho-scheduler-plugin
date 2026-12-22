@@ -1320,7 +1320,9 @@ public class QuartzScheduler implements IScheduler {
     jobDetailLock.writeLock().lock();
     try {
       Scheduler scheduler = getQuartzScheduler();
-      scheduler.deleteJob( new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() ) );
+      JobKey key = new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() );
+      scheduler.deleteJob( key );
+      forgetLastFailure( key );
     } catch ( org.quartz.SchedulerException e ) {
       throw new SchedulerException( Messages
         .getString( QUARTZ_SCHEDULER_ERROR_0005_FAILED_TO_PAUSE_JOBS ), e );
@@ -1574,6 +1576,30 @@ public class QuartzScheduler implements IScheduler {
   private volatile ClusterPause clusterPause;
   /** CWBA-603: false on a server set not to run schedules (shared store only). */
   private volatile boolean runsSchedules = true;
+
+  /** CWBA-504: each schedule's failed last run, in the schedule store; {@code null} without a database store. */
+  private volatile LastRunFailures lastRunFailures;
+
+  public LastRunFailures getLastRunFailures() {
+    return lastRunFailures;
+  }
+
+  public void setLastRunFailures( LastRunFailures lastRunFailures ) {
+    this.lastRunFailures = lastRunFailures;
+  }
+
+  /** A deleted schedule's failed run goes with it. Never fails the delete. */
+  private void forgetLastFailure( JobKey key ) {
+    LastRunFailures failures = lastRunFailures;
+    if ( failures == null ) {
+      return;
+    }
+    try {
+      failures.forget( key );
+    } catch ( java.sql.SQLException | RuntimeException e ) {
+      logger.warn( "Couldn't remove the last failed run of " + key + ": " + e.getMessage() );
+    }
+  }
 
   /** CWBA-608: with a shared schedule store, what the console shows about it; {@code null} otherwise. */
   private volatile SharedStoreStatus sharedStoreStatus;
