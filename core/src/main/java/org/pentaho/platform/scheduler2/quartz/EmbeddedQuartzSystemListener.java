@@ -72,6 +72,8 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
   /** CWBA-601: servers sharing a schedule store compare plugin versions; the older ones stop picking up runs. */
   private VersionCheck versionCheck;
   private PickupGate gate;
+  /** CWBA-691: skips a due time while the schedule's previous run is going, and records skipped due times. */
+  private NoOverlapListener noOverlap;
   private DataSource quartzDs;
   private Properties quartzPropsUsed;
 
@@ -218,6 +220,16 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
         } else {
           // shared store: the clock (CWBA-690) and plugin version (CWBA-601) checks may hold the scheduler; the
           // timer starts it once nothing holds it
+          // CWBA-691: a schedule never runs twice at once; due times that don't run are recorded
+          noOverlap = new NoOverlapListener( quartzDs::getConnection,
+            quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),
+            quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim(),
+            instanceIdOf( scheduler ), () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
+          try {
+            scheduler.getQuartzScheduler().getListenerManager().addTriggerListener( noOverlap );
+          } catch ( org.quartz.SchedulerException e ) {
+            throw new org.pentaho.platform.api.scheduler2.SchedulerException( e );
+          }
           gate = new PickupGate( runsOf( scheduler ) );
           gate.beforeStart();
           versionCheck = VersionCheck.forStore( quartzDs, quartzPropsUsed, () -> instanceIdOf( scheduler ) );
@@ -362,6 +374,11 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
       clockCheck.check( clockRuns );
       versionCheck.check( versionRuns );
     }, every, every, TimeUnit.MILLISECONDS );
+  }
+
+  /** With a shared store, the skipped due times of each schedule; {@code null} otherwise. */
+  public SkippedRuns getSkippedRuns() {
+    return noOverlap == null ? null : noOverlap.skippedRuns();
   }
 
   public VersionCheck getVersionCheck() {
