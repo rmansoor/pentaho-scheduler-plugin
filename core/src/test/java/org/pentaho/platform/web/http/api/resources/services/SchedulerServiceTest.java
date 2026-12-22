@@ -413,85 +413,75 @@ public class SchedulerServiceTest {
     } );
   }
 
+  /** Runs another person's schedule now: allowed to administer security. */
   @Test
   public void testTriggerNow() throws Exception {
-    JobRequest jobRequest = mock( JobRequest.class );
     Job job = mock( Job.class );
-
+    IPentahoSession mockSession = mock( IPentahoSession.class );
     doReturn( job ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( mockSession ).when( schedulerService ).getSession();
+    doReturn( "owner" ).when( job ).getUserName();
+    doReturn( "admin" ).when( mockSession ).getName();
+    doReturn( true ).when( schedulerService ).canAdminister();
 
-    IJob resultJob = schedulerService.triggerNow( jobRequest.getJobId() );
-    assertEquals( job, resultJob );
-
-    verify( schedulerService.scheduler, times( 2 ) ).getJob( nullable( String.class ) );
-    verify( schedulerService.scheduler, times( 1 ) ).triggerNow( nullable( String.class ) );
-    verify( schedulerService, times( 1 ) ).isScheduleAllowed();
+    assertEquals( job, schedulerService.triggerNow( "id" ) );
+    verify( schedulerService.scheduler, times( 1 ) ).triggerNow( "id" );
   }
 
+  /** Allowed to schedule, or to run schedules, isn't enough for another person's schedule. */
   @Test
-  public void testTriggerNowExecuteSchedulePermission() throws Exception {
-    JobRequest jobRequest = mock( JobRequest.class );
+  public void testTriggerNowSchedulePermissionsAreNotEnough() throws Exception {
     Job job = mock( Job.class );
-
+    IPentahoSession mockSession = mock( IPentahoSession.class );
     doReturn( job ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
-    doReturn( true ).when( schedulerService ).isExecuteScheduleAllowed();
+    doReturn( mockSession ).when( schedulerService ).getSession();
+    doReturn( "owner" ).when( job ).getUserName();
+    doReturn( "other" ).when( mockSession ).getName();
+    Mockito.lenient().doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    Mockito.lenient().doReturn( true ).when( schedulerService ).isExecuteScheduleAllowed();
+    doReturn( false ).when( schedulerService ).canAdminister();
 
-    IJob resultJob = schedulerService.triggerNow( jobRequest.getJobId() );
-    assertEquals( job, resultJob );
-
-    verify( schedulerService.scheduler, times( 2 ) ).getJob( nullable( String.class ) );
-    verify( schedulerService.scheduler, times( 1 ) ).triggerNow( nullable( String.class ) );
-    verify( schedulerService, times( 1 ) ).isScheduleAllowed();
-    verify( schedulerService, times( 1 ) ).isExecuteScheduleAllowed();
+    schedulerService.triggerNow( "id" );
+    verify( schedulerService.scheduler, times( 0 ) ).triggerNow( nullable( String.class ) );
   }
 
   @Test
   public void testTriggerNowSameUser() throws Exception {
-    JobRequest jobRequest = mock( JobRequest.class );
     Job job = mock( Job.class );
     IPentahoSession mockSession = mock( IPentahoSession.class );
-    final String username = "username";
-
     doReturn( job ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
-    doReturn( false ).when( schedulerService ).isExecuteScheduleAllowed();
     doReturn( mockSession ).when( schedulerService ).getSession();
-    doReturn( username ).when( job ).getUserName();
-    doReturn( username ).when( mockSession ).getName();
+    doReturn( "username" ).when( job ).getUserName();
+    doReturn( "username" ).when( mockSession ).getName();
 
-    IJob resultJob = schedulerService.triggerNow( jobRequest.getJobId() );
-    assertEquals( job, resultJob );
-
+    assertEquals( job, schedulerService.triggerNow( "id" ) );
     verify( schedulerService.scheduler, times( 2 ) ).getJob( nullable( String.class ) );
-    verify( schedulerService.scheduler, times( 1 ) ).triggerNow( nullable( String.class ) );
-    verify( schedulerService, times( 1 ) ).isScheduleAllowed();
-    verify( schedulerService, times( 1 ) ).isExecuteScheduleAllowed();
+    verify( schedulerService.scheduler, times( 1 ) ).triggerNow( "id" );
   }
 
   @Test
   public void testTriggerNowForbidden() throws Exception {
-    JobRequest jobRequest = mock( JobRequest.class );
     Job job = mock( Job.class );
     IPentahoSession mockSession = mock( IPentahoSession.class );
-    final String username1 = "username1";
-    final String username2 = "username2";
-
     doReturn( job ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
-    doReturn( false ).when( schedulerService ).isExecuteScheduleAllowed();
     doReturn( mockSession ).when( schedulerService ).getSession();
-    doReturn( username1 ).when( job ).getUserName();
-    doReturn( username2 ).when( mockSession ).getName();
+    doReturn( "username1" ).when( job ).getUserName();
+    doReturn( "username2" ).when( mockSession ).getName();
+    doReturn( false ).when( schedulerService ).canAdminister();
 
-    IJob resultJob = schedulerService.triggerNow( jobRequest.getJobId() );
-    assertEquals( job, resultJob );
-
+    assertEquals( job, schedulerService.triggerNow( "id" ) );
     verify( schedulerService.scheduler, times( 1 ) ).getJob( nullable( String.class ) );
     verify( schedulerService.scheduler, times( 0 ) ).triggerNow( nullable( String.class ) );
-    verify( schedulerService, times( 1 ) ).isScheduleAllowed();
-    verify( schedulerService, times( 1 ) ).isExecuteScheduleAllowed();
+  }
+
+  @Test
+  public void testTriggerNowMissingSchedule() throws Exception {
+    IPentahoSession mockSession = mock( IPentahoSession.class );
+    Mockito.lenient().doReturn( mockSession ).when( schedulerService ).getSession();
+    doReturn( null ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
+
+    schedulerService.triggerNow( "id" );
+    verify( schedulerService.scheduler, times( 0 ) ).triggerNow( nullable( String.class ) );
   }
 
   @Test
