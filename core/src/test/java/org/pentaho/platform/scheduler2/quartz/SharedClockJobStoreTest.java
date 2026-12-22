@@ -79,4 +79,47 @@ public class SharedClockJobStoreTest {
     assertEquals( "someone else's class stays", "com.example.OtherStore",
       p.getProperty( EmbeddedQuartzSystemListener.JOB_STORE_CLASS ) );
   }
+
+  /** CWBA-611: batched pick-up for a shared store only; an administrator's own values stay. */
+  @Test
+  public void aSharedStorePicksUpRunsInBatches() {
+    Properties own = new Properties();
+    EmbeddedQuartzSystemListener.useBatchPickup( own );
+    assertEquals( "a server's own store keeps Quartz's defaults", null,
+      own.getProperty( EmbeddedQuartzSystemListener.BATCH_MAX ) );
+    assertEquals( null, own.getProperty( EmbeddedQuartzSystemListener.BATCH_AHEAD ) );
+
+    Properties shared = new Properties();
+    shared.put( SharedStoreChecks.CLUSTERED, "true" );
+    EmbeddedQuartzSystemListener.useBatchPickup( shared );
+    assertEquals( "10", shared.getProperty( EmbeddedQuartzSystemListener.BATCH_MAX ) );
+    assertEquals( "1000", shared.getProperty( EmbeddedQuartzSystemListener.BATCH_AHEAD ) );
+
+    Properties set = new Properties();
+    set.put( SharedStoreChecks.CLUSTERED, "true" );
+    set.put( EmbeddedQuartzSystemListener.BATCH_MAX, "25" );
+    EmbeddedQuartzSystemListener.useBatchPickup( set );
+    assertEquals( "25", set.getProperty( EmbeddedQuartzSystemListener.BATCH_MAX ) );
+    assertEquals( "1000", set.getProperty( EmbeddedQuartzSystemListener.BATCH_AHEAD ) );
+  }
+
+  /** CWBA-611: the shipped shared-store lines of quartz.properties, switched on, carry the batch settings. */
+  @Test
+  public void theShippedSharedStoreLinesCarryTheBatchSettings() throws Exception {
+    java.nio.file.Path file = java.nio.file.Paths.get( "..", "assembly", "src", "main", "quartz", "quartz.properties" );
+    // the lines an administrator switches on: the commented settings of the [Helix] shared-store block
+    StringBuilder on = new StringBuilder();
+    boolean inBlock = false;
+    for ( String line : java.nio.file.Files.readAllLines( file ) ) {
+      inBlock = line.startsWith( "# [Helix] Several servers" ) || inBlock && !line.trim().isEmpty();
+      if ( inBlock && line.startsWith( "#org.quartz." ) ) {
+        on.append( line.substring( 1 ) ).append( '\n' );
+      }
+    }
+    Properties p = new Properties();
+    p.load( new java.io.StringReader( on.toString() ) );
+    assertEquals( "true", p.getProperty( SharedStoreChecks.CLUSTERED ).trim() );
+    assertEquals( "10", p.getProperty( EmbeddedQuartzSystemListener.BATCH_MAX ).trim() );
+    assertEquals( "1000", p.getProperty( EmbeddedQuartzSystemListener.BATCH_AHEAD ).trim() );
+  }
 }
