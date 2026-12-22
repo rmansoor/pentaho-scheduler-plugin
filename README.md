@@ -39,6 +39,17 @@ https://build.orl.eng.hitachivantara.com/hosted/scheduler-plugin/latest/pentaho-
 
 At this point the server and schedules should behave as normal.
 
+## Several servers sharing one schedule store: setup
+
+All servers sharing a schedule store must also share **one content repository**. A schedule can run on any of the
+servers, and the run reads its file (report, transformation, job) and writes its output there. With a repository
+per server, a schedule created on one server fails on the others ("Cannot find input source file"). Found in the
+CWBA-611 certification runs.
+
+Edits of a schedule take turns across the servers (one lock row, `HELIX_SCHEDULE_EDIT`, in the Quartz lock table).
+An edit that keeps the schedule's name changes it in place under its id. An edit of a schedule that was removed or
+changed meanwhile answers `409` with `{"code": "SCHEDULE_GONE", ...}`; reload and try again.
+
 ## Several servers sharing one schedule store: sizing
 
 With `org.quartz.jobStore.isClustered = true` (see the `[Helix]` notes in `assembly/src/main/quartz/quartz.properties`),

@@ -14,6 +14,8 @@
 
 package org.pentaho.platform.web.http.api.resources;
 
+import org.pentaho.platform.scheduler2.quartz.ScheduleGoneException;
+import java.util.LinkedHashMap;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.logging.Log;
@@ -67,7 +69,9 @@ import java.util.List;
 import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 import static jakarta.ws.rs.core.MediaType.APPLICATION_XML;
 import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN;
+import static jakarta.ws.rs.core.Response.Status.BAD_REQUEST;
 import static jakarta.ws.rs.core.Response.Status.FORBIDDEN;
+import static jakarta.ws.rs.core.Response.Status.INTERNAL_SERVER_ERROR;
 import static jakarta.ws.rs.core.Response.Status.UNAUTHORIZED;
 
 /**
@@ -196,6 +200,9 @@ public class SchedulerResource implements ISchedulerResource {
       return buildStatusResponse( UNAUTHORIZED );
     } catch ( IllegalAccessException e ) {
       return buildStatusResponse( FORBIDDEN );
+    } catch ( IllegalArgumentException e ) {
+      // CWBA-701: was an HTML error page
+      return jsonError( BAD_REQUEST, "INVALID_SCHEDULE", e.getMessage() );
     }
   }
 
@@ -263,12 +270,31 @@ public class SchedulerResource implements ISchedulerResource {
     logDeprecationWarning( "POST", "/job/updateJob" );
     try {
       return buildPlainTextOkResponse( schedulerService.updateJob( scheduleRequest ).getJobId() );
+    } catch ( ScheduleGoneException e ) {
+      // CWBA-701: removed, or changed meanwhile (here or on another server sharing the store)
+      return jsonError( Response.Status.CONFLICT, "SCHEDULE_GONE", e.getMessage() );
     } catch ( SchedulerException | IOException e ) {
-      return buildServerErrorResponse( getErrorMessage( e ) );
+      return jsonError( INTERNAL_SERVER_ERROR, "SCHEDULE_NOT_UPDATED", getErrorMessage( e ) );
     } catch ( SecurityException e ) {
       return buildStatusResponse( UNAUTHORIZED );
     } catch ( IllegalAccessException e ) {
       return buildStatusResponse( FORBIDDEN );
+    } catch ( IllegalArgumentException e ) {
+      // a request the service can't use (was an HTML error page)
+      return jsonError( BAD_REQUEST, "INVALID_SCHEDULE", e.getMessage() );
+    }
+  }
+
+  /** CWBA-701: an error as JSON, {@code {"code": ..., "message": ...}}, instead of the container's HTML page. */
+  protected Response jsonError( Response.Status status, String code, String message ) {
+    Map<String, String> body = new LinkedHashMap<>();
+    body.put( "code", code );
+    body.put( "message", message == null ? "" : message );
+    try {
+      return Response.status( status ).type( MediaType.APPLICATION_JSON )
+        .entity( new ObjectMapper().writeValueAsString( body ) ).build();
+    } catch ( JsonProcessingException e ) {
+      return Response.status( status ).type( MediaType.TEXT_PLAIN ).entity( code ).build();
     }
   }
 
