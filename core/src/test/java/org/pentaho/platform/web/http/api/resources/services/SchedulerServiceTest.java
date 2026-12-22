@@ -93,6 +93,10 @@ public class SchedulerServiceTest {
     schedulerService.scheduler = mock( IScheduler.class );
     schedulerService.repository = mock( IUnifiedRepository.class );
     schedulerService.blockoutManager = mock( IBlockoutManager.class );
+    // CWBA-404: createJob names the caller as owner when a request has none
+    IPentahoSession caller = mock( IPentahoSession.class );
+    Mockito.lenient().doReturn( "admin" ).when( caller ).getName();
+    Mockito.lenient().doReturn( caller ).when( schedulerService ).getSession();
   }
 
   @After
@@ -230,6 +234,48 @@ public class SchedulerServiceTest {
     doReturn( job ).when( schedulerService.scheduler )
       .createJob( nullable( String.class ), any( Class.class ), any( Map.class ), any( IJobTrigger.class ) );
 
+  }
+
+  /** CWBA-404: a request that names no owner (an imported schedule) is owned by the caller. */
+  @Test
+  public void testCreateJobWithoutOwnerIsOwnedByTheCaller() throws Exception {
+    JobScheduleRequest scheduleRequest = getBasicRequest();
+    IPentahoSession session = mock( IPentahoSession.class );
+    doReturn( "suzy" ).when( session ).getName();
+    doReturn( session ).when( schedulerService ).getSession();
+
+    runWithCreateJobMocks( () -> assertNotNull( schedulerService.createJob( scheduleRequest ) ) );
+
+    assertEquals( "suzy", ownerOf( scheduleRequest ) );
+  }
+
+  /** CWBA-404: a blank owner counts as none; a named owner is kept (who may name one is checked elsewhere). */
+  @Test
+  public void testCreateJobKeepsANamedOwnerAndReplacesABlankOne() throws Exception {
+    IPentahoSession session = mock( IPentahoSession.class );
+    doReturn( "suzy" ).when( session ).getName();
+    doReturn( session ).when( schedulerService ).getSession();
+
+    JobScheduleRequest named = getBasicRequest();
+    named.getJobParameters().add( new JobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, "pat" ) );
+    JobScheduleRequest blank = getBasicRequest();
+    blank.getJobParameters().add( new JobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, "  " ) );
+
+    runWithCreateJobMocks( () -> {
+      schedulerService.createJob( named );
+      schedulerService.createJob( blank );
+    } );
+
+    assertEquals( "pat", ownerOf( named ) );
+    assertEquals( "suzy", ownerOf( blank ) );
+  }
+
+  private static Object ownerOf( JobScheduleRequest request ) {
+    return request.getJobParameters().stream()
+      .filter( p -> IScheduler.RESERVEDMAPKEY_ACTIONUSER.equals( p.getName() ) )
+      .map( IJobScheduleParam::getValue ).reduce( ( a, b ) -> {
+        throw new AssertionError( "two owners" );
+      } ).orElse( null );
   }
 
   @Test( expected = SecurityException.class )

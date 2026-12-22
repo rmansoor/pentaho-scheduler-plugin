@@ -143,6 +143,13 @@ public class SchedulerService implements ISchedulerServicePlugin {
       throw new SecurityException();
     }
 
+    // CWBA-404: a request that names no owner (an imported schedule, a script) is owned by the caller, as the
+    // scheduler already does for the job itself; before, the output path check failed on the missing owner.
+    if ( !hasActionUser( scheduleRequest ) ) {
+      addJobScheduleParam( scheduleRequest,
+        getJobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, getSession().getName() ) );
+    }
+
     logger.debug( "checking input file" );
     Optional<InputFileInfo> file;
     if ( !StringUtils.isEmpty( scheduleRequest.getInputFile() ) ) {
@@ -586,6 +593,13 @@ public class SchedulerService implements ISchedulerServicePlugin {
       return createJob( jobScheduleRequest );
     }
     throw new IllegalAccessException();
+  }
+
+  /** CWBA-404: whether the request names a non-blank owner. */
+  static boolean hasActionUser( JobScheduleRequest scheduleRequest ) {
+    return scheduleRequest.getJobParameters() != null && scheduleRequest.getJobParameters().stream()
+      .anyMatch( p -> IScheduler.RESERVEDMAPKEY_ACTIONUSER.equals( p.getName() )
+        && p.getValue() instanceof String && !( (String) p.getValue() ).trim().isEmpty() );
   }
 
   /*
