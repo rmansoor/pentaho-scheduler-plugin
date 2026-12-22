@@ -209,7 +209,8 @@
       <groupId>jakarta.servlet</groupId>
       <artifactId>jakarta.servlet-api</artifactId>
       <version>${jakarta.servlet.version}</version>
-      <scope>test</scope>
+      <!-- the server's own; the run-now endpoint (CWBA-614) audits the client's address -->
+      <scope>provided</scope>
     </dependency>
     <!-- DO NOT include "org.hamcrest:hamcrest-core:1.3" for test class BlockStatusProxyTest, hamcrest-core is a transitive dependency -->
     <dependency>

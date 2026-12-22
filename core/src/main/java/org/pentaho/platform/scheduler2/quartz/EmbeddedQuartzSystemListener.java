@@ -513,6 +513,11 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
     if ( quartzDs == null || quartzPropsUsed == null ) {
       return;
     }
+    // CWBA-614: run-now idempotency keys, shared by the servers of a cluster
+    RunNowKeys.setActive( new RunNowKeys( quartzDs::getConnection,
+      quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),
+      quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim(),
+      () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() ) );
     try {
       RunQueue queue = new RunQueue( quartzDs::getConnection,
         quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),

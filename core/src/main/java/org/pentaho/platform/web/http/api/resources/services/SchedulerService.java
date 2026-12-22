@@ -41,6 +41,7 @@ import org.pentaho.platform.api.scheduler2.JobState;
 import org.pentaho.platform.api.scheduler2.SchedulerException;
 import org.pentaho.platform.engine.core.system.PentahoSessionHolder;
 import org.pentaho.platform.engine.core.system.PentahoSystem;
+import org.pentaho.platform.scheduler2.quartz.RunNowKeys;
 import org.pentaho.platform.engine.security.SecurityHelper;
 import org.pentaho.platform.scheduler2.blockout.BlockoutAction;
 import org.pentaho.platform.scheduler2.quartz.ClusterPause;
@@ -820,6 +821,42 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
   protected boolean canAdminister() {
     return getPolicy().isAllowed( AdministerSecurityAction.NAME );
+  }
+
+  /** Whether the caller may administer security, and so run anybody's schedule now (CWBA-614). */
+  @Override
+  public boolean administersSecurity() {
+    return canAdminister();
+  }
+
+  private static volatile RunNow runNow;
+
+  /**
+   * CWBA-614: runs a schedule now for {@code POST /jobs/run-now}. {@link RunNow} decides who may; one per server, so
+   * the per-person rate counts every request.
+   */
+  @Override
+  public RunNow.Outcome runNow( RunNow.Caller caller, String jobId, String idempotencyKey ) {
+    RunNow r = runNow;
+    if ( r == null ) {
+      synchronized ( SchedulerService.class ) {
+        if ( runNow == null ) {
+          runNow = new RunNow( new RunNow.Jobs() {
+            @Override
+            public IJob find( String id ) throws Exception {
+              return PentahoSystem.get( IScheduler.class, "IScheduler2", null ).getJob( id );
+            }
+
+            @Override
+            public void start( String id ) throws Exception {
+              PentahoSystem.get( IScheduler.class, "IScheduler2", null ).triggerNow( id );
+            }
+          }, RunNowKeys::active, new RunNowAudit(), RunNow::perMinuteSetting, System::currentTimeMillis );
+        }
+        r = runNow;
+      }
+    }
+    return r.run( caller, jobId, idempotencyKey );
   }
 
   protected String resolveActionId( final String inputFile ) {
