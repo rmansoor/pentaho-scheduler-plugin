@@ -221,6 +221,11 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
           logger.debug( "System has properly initialized. Starting the scheduler now" );
         }
         if ( clockCheck == null ) {
+          if ( !RunSchedulesSwitch.runsSchedules( quartzPropsUsed, System.getProperties() ) ) {
+            // CWBA-603: without a shared store no other server would run this server's schedules
+            getLogger().warn( RunSchedulesSwitch.PROPERTY + "=false is ignored: this server's schedule store isn't "
+              + "shared, so it runs its own schedules" );
+          }
           startScheduler( scheduler );
         } else {
           // shared store: the clock (CWBA-690) and plugin version (CWBA-601) checks may hold the scheduler; the
@@ -269,11 +274,23 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
                 return false;
               }
             }, System::currentTimeMillis ) );
+          // CWBA-603: a server set not to run schedules stays held for good; nothing in the timer releases it
+          boolean runsSchedules = RunSchedulesSwitch.runsSchedules( quartzPropsUsed, System.getProperties() );
+          scheduler.setRunsSchedules( runsSchedules );
+          if ( !runsSchedules ) {
+            try {
+              gate.forReason( RunSchedulesSwitch.REASON ).stopPickingUp();
+            } catch ( Exception e ) {
+              throw new org.pentaho.platform.api.scheduler2.SchedulerException( e );
+            }
+            getLogger().info( "This server doesn't run schedules (" + RunSchedulesSwitch.PROPERTY + "=false): it stores "
+              + "schedules in the shared store, and the servers that run schedules run them" );
+          }
           clockCheck.check( gate.forReason( "clock" ) );
           versionCheck.check( gate.forReason( VersionCheck.REASON ) );
           if ( gate.startIfFree() ) {
             startScheduler( scheduler );
-          } else {
+          } else if ( runsSchedules ) {
             getLogger().error( "The scheduler is not picking up runs yet: " + String.join( ", ", gate.reasons() ) );
           }
         }

@@ -159,10 +159,17 @@ public class SharedStoreStatus {
     me.put( "clockState", clock.state().name() );
     me.put( "pickingUpRuns", pickingUp.getAsBoolean() );
     List<String> holds = new ArrayList<>();
+    boolean runsSchedules = true;
     for ( String r : gate.reasons() ) {
-      holds.add( holdCode( r ) );
+      if ( RunSchedulesSwitch.REASON.equals( r ) ) {
+        // CWBA-603: configuration, not a hold
+        runsSchedules = false;
+      } else {
+        holds.add( holdCode( r ) );
+      }
     }
     me.put( "holdReasons", holds );
+    me.put( "runsSchedules", runsSchedules );
     me.put( "version", version.mine().toString() );
     out.put( "thisServer", me );
 
