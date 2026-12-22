@@ -25,7 +25,7 @@ import org.quartz.SimpleScheduleBuilder;
 import org.quartz.Trigger;
 import org.quartz.TriggerBuilder;
 import org.quartz.TriggerKey;
-import org.quartz.impl.calendar.WeeklyCalendar;
+import org.pentaho.platform.scheduler2.quartz.QuartzSchedulerAvailability;
 import org.quartz.impl.jdbcjobstore.JobStoreTX;
 import org.quartz.spi.OperableTrigger;
 
@@ -301,7 +301,7 @@ public class ScheduleStoreMergeTest {
     Trigger built = tb.withIdentity( id, owner ).forJob( key ).build();
     OperableTrigger t = (OperableTrigger) built;
     if ( built instanceof org.quartz.CronTrigger ) {
-      WeeklyCalendar cal = new WeeklyCalendar();
+      QuartzSchedulerAvailability cal = new QuartzSchedulerAvailability( new Date( 1_798_000_000_000L ), null );
       js.storeCalendar( id, cal, false, false );
       t.setCalendarName( id );
     }
