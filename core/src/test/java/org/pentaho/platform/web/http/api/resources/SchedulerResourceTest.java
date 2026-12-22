@@ -408,6 +408,18 @@ public class SchedulerResourceTest {
     verify( schedulerResource, times( 1 ) ).buildPlainTextOkResponse( status );
   }
 
+  /** CWBA-397: a caller who is not an administrator gets 403 from start, pause and shutdown. */
+  @Test
+  public void testStartPauseShutdownForbidden() throws Exception {
+    Mockito.doThrow( new SecurityException() ).when( schedulerResource.schedulerService ).start();
+    Mockito.doThrow( new SecurityException() ).when( schedulerResource.schedulerService ).pause();
+    Mockito.doThrow( new SecurityException() ).when( schedulerResource.schedulerService ).shutdown();
+
+    assertEquals( 403, schedulerResource.start().getStatus() );
+    assertEquals( 403, schedulerResource.pause().getStatus() );
+    assertEquals( 403, schedulerResource.shutdown().getStatus() );
+  }
+
   @Test
   public void testShutdownError() throws Exception {
     SchedulerException mockSchedulerException = mock( SchedulerException.class );

@@ -166,7 +166,12 @@ public class DefaultSchedulerService implements ISchedulerService {
    */
   public void start() throws SchedulerException {
     IScheduler scheduler = getScheduler2();
-    scheduler.start();
+    // CWBA-397: same rule as pause()
+    if ( canStopScheduler() ) {
+      scheduler.start();
+    } else {
+      throw new SchedulerException( "Operation not allowed" );
+    }
   }
 
   /**
