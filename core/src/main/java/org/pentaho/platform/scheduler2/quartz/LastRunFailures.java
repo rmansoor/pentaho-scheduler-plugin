@@ -109,6 +109,9 @@ public class LastRunFailures implements JobListener {
   @Override
   public void jobWasExecuted( JobExecutionContext context, JobExecutionException error ) {
     JobKey job = context.getJobDetail().getKey();
+    if ( context.get( PerPersonRuns.DEFERRED ) != null ) {
+      return; // CWBA-482: put back for later, neither failed nor worked
+    }
     try {
       if ( error == null ) {
         forget( job );
