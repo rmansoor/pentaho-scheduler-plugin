@@ -61,6 +61,11 @@ public class RepositoryGcJobTest {
   }
 
   @Test
+  public void looksUpJackrabbit2sCleanerByDefault() {
+    assertEquals( "org.pentaho.platform.repository2.unified.jcr.RepositoryCleaner", RepositoryGcJob.CLEANER_CLASS );
+  }
+
+  @Test
   public void runsTheCleanersGc() throws Exception {
     job( FakeCleaner.class.getName() ).execute();
 
@@ -82,8 +87,8 @@ public class RepositoryGcJobTest {
 
   @Test
   public void withoutJackrabbit2TheJobSaysSoAndDoesNothing() throws Exception {
-    // the test class path, like a Helix server, has no Jackrabbit 2 RepositoryCleaner
-    job( RepositoryGcJob.CLEANER_CLASS ).execute();
+    // as on a Helix server, where Jackrabbit 2's RepositoryCleaner is not on the class path
+    job( "org.pentaho.platform.repository2.unified.jcr.NoSuchCleaner" ).execute();
 
     verify( log ).warn( contains( "not Jackrabbit 2" ) );
     verify( log, never() ).info( anyString() );
