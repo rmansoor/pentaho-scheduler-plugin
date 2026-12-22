@@ -108,6 +108,48 @@ public class ActionAdapterQuartzJob implements Job {
     invokeAction( actionClass, actionId, actionUser, context, params );
   }
 
+  /**
+   * Puts a limited run in the run queue (CWBA-612) instead of running it here.
+   *
+   * @return true when it went in, or was dropped as an old put-back run its schedule has run past; then it doesn't run
+   *         here
+   */
+  static boolean queue( Object actionBean, String actionUser, Map<String, Object> params, JobExecutionContext context ) {
+    RunQueue queue = RunQueue.active();
+    if ( queue == null || actionUser == null || actionUser.isEmpty() || !PerPersonRuns.limited( actionBean ) ) {
+      return false;
+    }
+    if ( PerPersonRuns.supersededRetry( params ) ) {
+      // a run CWBA-482 put back, whose schedule has run since: the newer run replaced it
+      context.put( PerPersonRuns.DEFERRED, Boolean.TRUE );
+      return true;
+    }
+    if ( !queue.enqueue( context, actionUser ) ) {
+      return false;
+    }
+    context.put( PerPersonRuns.DEFERRED, Boolean.TRUE );
+    context.put( RunQueue.WENT_IN, Boolean.TRUE );
+    return true;
+  }
+
+  /**
+   * CWBA-607: the due time of this run, in milliseconds, for the action only; for a run Quartz runs again after its
+   * server died, the original due time. A pipeline handed to the run service names its run by schedule and due time, so
+   * the same due time can't start a second run. Never stored with the schedule.
+   */
+  public static final String DUE_TIME = "ActionAdapterQuartzJob-DueTime";
+
+  static Map<String, Object> invokeParams( final Map<String, Object> params, final JobExecutionContext context ) {
+    Map<String, Object> out = getSerializableMap( params );
+    long due = RunJournal.dueTime( context );
+    if ( due > 0 ) {
+      out.put( DUE_TIME, String.valueOf( due ) );
+    } else {
+      out.remove( DUE_TIME );
+    }
+    return out;
+  }
+
   private static Map<String, Object> getSerializableMap( final Map<String, Object> originalMap ) {
     //This map is no longer serializeable
     final Map<String, Object> serializableMap = new HashMap<>( );
@@ -178,7 +220,22 @@ public class ActionAdapterQuartzJob implements Job {
     }
 
     // Invoke the action and get the status of the invocation
-    final IActionInvokeStatus status = actionInvoker.invokeAction( actionBean, actionUser, getSerializableMap( params ) );
+    final IActionInvokeStatus status;
+    // CWBA-612: Studio background runs go through the run queue: the least busy server runs them, at most N per person
+    // across all servers. A run the queue hands back runs here and now.
+    if ( context.get( RunQueue.QUEUED_RUN ) != null ) {
+      status = actionInvoker.invokeAction( actionBean, actionUser, invokeParams( params, context ) );
+    } else if ( queue( actionBean, actionUser, params, context ) ) {
+      return;
+    } else {
+      // CWBA-482, without a run queue: at most N per person on this server; over that, put back for later
+      try ( PerPersonRuns.Slot slot = PerPersonRuns.enter( actionBean, actionUser, params, context ) ) {
+        if ( !slot.runs() ) {
+          return;
+        }
+        status = actionInvoker.invokeAction( actionBean, actionUser, invokeParams( params, context ) );
+      }
+    }
 
     // Status may not be available for remote execution, which is expected
     if ( status == null ) {
@@ -193,6 +250,10 @@ public class ActionAdapterQuartzJob implements Job {
     // Some of the ktr/kjb execution failures are not thrown as exception as scheduler might try them again.
     // To resolve this, the errors are flagged. If the execution status returns false, then it throws the
     // exception
+    if ( !status.isExecutionSuccessful() || status.getThrowable() != null ) {
+      // CWBA-504: the action's own reason in plain words, for the schedule's owner (LastRunFailures)
+      context.put( LastRunFailures.REASON, FailureReasons.of( actionBean ) );
+    }
     if ( !status.isExecutionSuccessful() ) {
       // throw job exception
       throw new JobExecutionException( Messages.getInstance().getActionFailedToExecute( actionBean //$NON-NLS-1$

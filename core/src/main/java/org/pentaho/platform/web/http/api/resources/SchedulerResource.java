@@ -25,7 +25,10 @@ import org.codehaus.enunciate.jaxrs.ResponseCode;
 import org.codehaus.enunciate.jaxrs.StatusCodes;
 import org.pentaho.platform.api.engine.IAuthorizationPolicy;
 import org.pentaho.platform.api.scheduler2.IScheduler;
+import org.pentaho.platform.api.scheduler2.LastFailure;
 import org.pentaho.platform.api.scheduler2.LastSkipped;
+import org.pentaho.platform.engine.core.system.PentahoSessionHolder;
+import org.pentaho.platform.scheduler2.quartz.LastRunFailures;
 import org.pentaho.platform.scheduler2.quartz.QuartzScheduler;
 import org.pentaho.platform.scheduler2.quartz.SharedStoreStatus;
 import org.pentaho.platform.security.policy.rolebased.actions.AdministerSecurityAction;
@@ -516,7 +519,7 @@ public class SchedulerResource implements ISchedulerResource {
   public JobWrapper getJobs(@DefaultValue( "false" ) @QueryParam( "asCronString" ) Boolean asCronString ) {
     logDeprecationWarning( "GET", "/jobs" );
     try {
-      return new JobWrapper( withLastSkipped( ( List<Job> ) ( List<?> ) schedulerService.getJobs() ) );
+      return new JobWrapper( withLastFailure( withLastSkipped( ( List<Job> ) ( List<?> ) schedulerService.getJobs() ) ) );
     } catch ( Exception e ) {
       throw new RuntimeException( e );
     }
@@ -626,7 +629,7 @@ public class SchedulerResource implements ISchedulerResource {
   public JobWrapper getAllJobs() {
     logDeprecationWarning( "GET", "/getJobs" );
     try {
-      return new JobWrapper( withLastSkipped( ( List<Job> ) ( List<?> ) schedulerService.getJobs() ) );
+      return new JobWrapper( withLastFailure( withLastSkipped( ( List<Job> ) ( List<?> ) schedulerService.getJobs() ) ) );
     } catch ( Exception e ) {
       throw new RuntimeException( e );
     }
@@ -1766,6 +1769,123 @@ public class SchedulerResource implements ISchedulerResource {
     return jobs;
   }
 
+  // ---------------------------------------------------------------------------------------------------------------
+  // CWBA-504: a schedule's failed last run, and why. Older servers answer 404 for these paths.
+
+  /** Where failed runs are kept, or {@code null} when this server's schedule store isn't a database. */
+  protected LastRunFailures lastRunFailures() {
+    IScheduler scheduler = schedulerService.getScheduler();
+    return scheduler instanceof QuartzScheduler ? ( (QuartzScheduler) scheduler ).getLastRunFailures() : null;
+  }
+
+  protected String callerName() {
+    return PentahoSessionHolder.getSession() == null ? null : PentahoSessionHolder.getSession().getName();
+  }
+
+  /** Whether the caller may read why a run of this owner's schedule failed: the owner, and administrators. */
+  protected boolean mayReadReason( String owner, String caller, boolean admin ) {
+    return admin || ( caller != null && caller.equals( owner ) );
+  }
+
+  /**
+   * Sets each job's failed last run, from one query. Everyone who sees the schedule sees that it failed and when; only
+   * its owner and administrators see why. Jobs are returned unchanged when that fails.
+   */
+  protected List<Job> withLastFailure( List<Job> jobs ) {
+    LastRunFailures failures = lastRunFailures();
+    if ( failures == null || jobs == null || jobs.isEmpty() ) {
+      return jobs;
+    }
+    try {
+      Map<JobKey, LastRunFailures.Failure> all = failures.all();
+      if ( all.isEmpty() ) {
+        return jobs;
+      }
+      String caller = callerName();
+      boolean admin = canAdministerSecurity();
+      for ( Job job : jobs ) {
+        LastRunFailures.Failure f = all.get( new JobKey( job.getJobId(), job.getUserName() ) );
+        if ( f != null ) {
+          job.setLastFailure( new LastFailure( f.at, mayReadReason( job.getUserName(), caller, admin ) ? f.reason : null ) );
+        }
+      }
+    } catch ( Exception e ) {
+      logger.warn( "Couldn't read the schedules' failed runs: " + e.getMessage() );
+    }
+    return jobs;
+  }
+
+  /**
+   * One-time schedules whose run failed, newest first: {@code {failures:[{jobId, jobName, owner, inputFile, at,
+   * reason}]}}. They are gone from the schedule list once they have run. The caller's own; administrators see all.
+   */
+  @GET
+  @Path( "/failedOnce" )
+  @Produces( APPLICATION_JSON )
+  @Facet( name = "Unsupported" )
+  public Response getFailedOnce() {
+    LastRunFailures failures = lastRunFailures();
+    List<Map<String, Object>> out = new ArrayList<>();
+    if ( failures == null ) {
+      return buildStatusResponse( Status.OK, Map.of( "failures", out ) );
+    }
+    try {
+      String caller = callerName();
+      boolean admin = canAdministerSecurity();
+      for ( LastRunFailures.Failure f : failures.once() ) {
+        if ( !mayReadReason( f.job.getGroup(), caller, admin ) || stillScheduled( f.job ) ) {
+          continue;
+        }
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put( "jobId", f.job.getName() );
+        row.put( "jobName", f.jobName );
+        row.put( "owner", f.job.getGroup() );
+        row.put( "inputFile", f.inputFile );
+        row.put( "at", f.at );
+        row.put( "reason", f.reason );
+        out.add( row );
+      }
+      return buildStatusResponse( Status.OK, Map.of( "failures", out ) );
+    } catch ( Exception e ) {
+      logger.error( "Couldn't read the failed one-time schedules: " + e.getMessage() );
+      return buildStatusResponse( Status.INTERNAL_SERVER_ERROR );
+    }
+  }
+
+  /** Dismisses a failed one-time schedule: its owner or an administrator. 404 when it isn't there or isn't theirs. */
+  @DELETE
+  @Path( "/failedOnce" )
+  @Facet( name = "Unsupported" )
+  public Response dismissFailedOnce( @QueryParam( "jobId" ) String jobId ) {
+    LastRunFailures failures = lastRunFailures();
+    if ( failures == null || jobId == null || jobId.isBlank() ) {
+      return buildStatusResponse( Status.NOT_FOUND );
+    }
+    try {
+      for ( LastRunFailures.Failure f : failures.once() ) {
+        if ( f.job.getName().equals( jobId ) && mayReadReason( f.job.getGroup(), callerName(), canAdministerSecurity() )
+          && !stillScheduled( f.job ) ) {
+          failures.forget( f.job );
+          return buildStatusResponse( Status.NO_CONTENT );
+        }
+      }
+      return buildStatusResponse( Status.NOT_FOUND );
+    } catch ( Exception e ) {
+      logger.error( "Couldn't dismiss the failed one-time schedule: " + e.getMessage() );
+      return buildStatusResponse( Status.INTERNAL_SERVER_ERROR );
+    }
+  }
+
+  /** A schedule that is still there (run once by hand, say) shows its failure in the list instead. */
+  protected boolean stillScheduled( JobKey job ) {
+    IScheduler scheduler = schedulerService.getScheduler();
+    try {
+      return scheduler instanceof QuartzScheduler && ( (QuartzScheduler) scheduler ).getQuartzScheduler().checkExists( job );
+    } catch ( Exception e ) {
+      return false;
+    }
+  }
+
   /**
    * A schedule's due times that didn't run, newest first: {@code {events:[{at, kind, server, detail}]}} with kind
    * SKIPPED_OVERLAP, MISSED or SKIPPED_PAUSED. Empty when the store isn't shared; 404 when the schedule isn't there or
@@ -1802,13 +1922,53 @@ public class SchedulerResource implements ISchedulerResource {
     }
     SharedStoreStatus status = sharedStoreStatus();
     try {
-      Object body = status == null ? Map.of( "events", List.of() )
-        : status.events( new JobKey( job.getJobId(), job.getUserName() ), limit );
-      return buildStatusResponse( Status.OK, body );
+      JobKey key = new JobKey( job.getJobId(), job.getUserName() );
+      Map<String, Object> body = status == null ? Map.of( "events", List.of() ) : status.events( key, limit );
+      return buildStatusResponse( Status.OK, withQueuedRuns( body, key ) );
     } catch ( Exception e ) {
       logger.error( "Couldn't read the skipped runs of " + jobId + ": " + e.getMessage(), e );
       return buildStatusResponse( Status.INTERNAL_SERVER_ERROR );
     }
+  }
+
+  /**
+   * CWBA-612: a schedule's runs waiting in the run queue, as {@code {at, kind:"QUEUED", server, detail}}: detail is
+   * {@code owner:<n>} when the owner already has n runs going, {@code server} when it waits for a free server. They
+   * replace the journal's line for the same due time.
+   */
+  @SuppressWarnings( "unchecked" )
+  static Map<String, Object> withQueuedRuns( Map<String, Object> body, JobKey key ) throws java.sql.SQLException {
+    org.pentaho.platform.scheduler2.quartz.RunQueue queue = org.pentaho.platform.scheduler2.quartz.RunQueue.active();
+    if ( queue == null ) {
+      return body;
+    }
+    List<org.pentaho.platform.scheduler2.quartz.RunQueue.Waiting> waiting = queue.waiting( key );
+    if ( waiting.isEmpty() ) {
+      return body;
+    }
+    java.util.Set<Long> dues = new java.util.HashSet<>();
+    List<Map<String, Object>> events = new java.util.ArrayList<>();
+    for ( org.pentaho.platform.scheduler2.quartz.RunQueue.Waiting w : waiting ) {
+      dues.add( w.due );
+      Map<String, Object> e = new java.util.LinkedHashMap<>();
+      e.put( "at", w.due );
+      e.put( "kind", "QUEUED" );
+      e.put( "server", w.interruptedOn );
+      e.put( "detail", w.reason == null ? "server" : w.reason );
+      events.add( e );
+    }
+    Object old = body.get( "events" );
+    if ( old instanceof List ) {
+      for ( Object o : (List<Object>) old ) {
+        if ( !( o instanceof Map ) || !dues.contains( ( (Map<String, Object>) o ).get( "at" ) ) ) {
+          events.add( (Map<String, Object>) o );
+        }
+      }
+    }
+    events.sort( ( a, b ) -> Long.compare( ( (Number) b.get( "at" ) ).longValue(), ( (Number) a.get( "at" ) ).longValue() ) );
+    Map<String, Object> out = new java.util.LinkedHashMap<>( body );
+    out.put( "events", events );
+    return out;
   }
 
   /**

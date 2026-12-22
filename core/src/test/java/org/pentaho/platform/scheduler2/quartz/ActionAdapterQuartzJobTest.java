@@ -95,6 +95,67 @@ public class ActionAdapterQuartzJobTest {
     }
   }
 
+  /** A Studio action counted per person (CWBA-482). */
+  public abstract static class Counted implements IAction {
+    public boolean isLimitedPerPerson() {
+      return true;
+    }
+  }
+
+  @Test
+  public void aRunOverThePersonsLimitIsNotInvoked() throws Exception {
+    IAction action = mock( Counted.class, Mockito.CALLS_REAL_METHODS );
+    IActionInvoker actionInvoker = mock( IActionInvoker.class );
+    JobExecutionContext context = context();
+    PerPersonRuns.Requeue before = PerPersonRuns.requeue;
+    java.util.List<String> putBack = new java.util.ArrayList<>();
+    PerPersonRuns.requeue = ( user, name, id, type, params, start, sp ) -> putBack.add( user + "/" + name );
+    PerPersonRuns.clear();
+    PerPersonRuns.Slot one = PerPersonRuns.enter( action, ACTION_USER, new HashMap<>(), context );
+    PerPersonRuns.Slot two = PerPersonRuns.enter( action, ACTION_USER, new HashMap<>(), context );
+    try ( StaticMocks staticMocks = new StaticMocks() ) {
+      staticMocks.actionUtil.when( () -> ActionUtil.createActionBean( null, ACTION_ID ) ).thenReturn( action );
+      testJob( actionInvoker ).invokeAction( null, ACTION_ID, ACTION_USER, context, new HashMap<>() );
+      verify( actionInvoker, Mockito.never() ).invokeAction( any(), any(), any() );
+      org.junit.Assert.assertEquals( java.util.List.of( ACTION_USER + "/testJob" ), putBack );
+
+      two.close();
+      when( actionInvoker.invokeAction( eq( action ), eq( ACTION_USER ), any() ) ).thenReturn( null );
+      testJob( actionInvoker ).invokeAction( null, ACTION_ID, ACTION_USER, context, new HashMap<>() );
+      verify( actionInvoker ).invokeAction( eq( action ), eq( ACTION_USER ), any() );
+      org.junit.Assert.assertEquals( "the run's slot is given back", 1, PerPersonRuns.running( ACTION_USER ) );
+    } finally {
+      one.close();
+      PerPersonRuns.requeue = before;
+      PerPersonRuns.clear();
+    }
+  }
+
+  /** An action that says why it failed (CWBA-504). */
+  public abstract static class Explains implements IAction {
+    public String getFailureReason() {
+      return "This data can't be opened.";
+    }
+  }
+
+  @Test
+  public void aFailedRunLeavesTheActionsReasonForTheListeners() throws Exception {
+    IAction action = mock( Explains.class, Mockito.CALLS_REAL_METHODS );
+    IActionInvoker actionInvoker = mock( IActionInvoker.class );
+    IActionInvokeStatus status = mock( IActionInvokeStatus.class );
+    when( status.isExecutionSuccessful() ).thenReturn( false );
+    when( actionInvoker.invokeAction( eq( action ), eq( ACTION_USER ), any() ) ).thenReturn( status );
+    JobExecutionContext context = context();
+
+    try ( StaticMocks staticMocks = new StaticMocks() ) {
+      staticMocks.actionUtil.when( () -> ActionUtil.createActionBean( null, ACTION_ID ) ).thenReturn( action );
+      testJob( actionInvoker ).invokeAction( null, ACTION_ID, ACTION_USER, context, new HashMap<>() );
+      org.junit.Assert.fail( "the run failed" );
+    } catch ( JobExecutionException expected ) {
+      verify( context ).put( LastRunFailures.REASON, "This data can't be opened." );
+    }
+  }
+
   @Test
   public void invokeActionPassesScheduledFireTimeToBlockoutActions() throws Exception {
     Date scheduledFireTime = new Date();
@@ -231,5 +292,29 @@ public class ActionAdapterQuartzJobTest {
       pentahoSystem.close();
       actionUtil.close();
     }
+  }
+
+  @Test
+  public void theActionGetsTheDueTimeAndARunAgainGetsTheOriginalOne() {
+    // CWBA-607: a pipeline run is named by schedule and due time
+    Map<String, Object> params = new HashMap<>();
+    params.put( "lineage-id", "L1" );
+    params.put( ActionAdapterQuartzJob.DUE_TIME, "stale" );
+    JobExecutionContext context = mock( JobExecutionContext.class );
+    when( context.getScheduledFireTime() ).thenReturn( new Date( 1_797_937_200_000L ) );
+    Map<String, Object> handed = ActionAdapterQuartzJob.invokeParams( params, context );
+    assertEquals( "1797937200000", handed.get( ActionAdapterQuartzJob.DUE_TIME ) );
+    assertEquals( "L1", handed.get( "lineage-id" ) );
+    assertEquals( "the schedule's own parameters are not changed", "stale", params.get( ActionAdapterQuartzJob.DUE_TIME ) );
+
+    JobExecutionContext again = mock( JobExecutionContext.class );
+    when( again.isRecovering() ).thenReturn( true );
+    when( again.getScheduledFireTime() ).thenReturn( new Date( 1_797_937_260_000L ) );
+    org.quartz.JobDataMap merged = new org.quartz.JobDataMap();
+    merged.put( org.quartz.Scheduler.FAILED_JOB_ORIGINAL_TRIGGER_SCHEDULED_FIRETIME_IN_MILLISECONDS, "1797937200000" );
+    when( again.getMergedJobDataMap() ).thenReturn( merged );
+    assertEquals( "1797937200000", ActionAdapterQuartzJob.invokeParams( params, again ).get( ActionAdapterQuartzJob.DUE_TIME ) );
+
+    assertNull( ActionAdapterQuartzJob.invokeParams( params, mock( JobExecutionContext.class ) ).get( ActionAdapterQuartzJob.DUE_TIME ) );
   }
 }

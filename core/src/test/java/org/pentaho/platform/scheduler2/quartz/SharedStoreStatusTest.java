@@ -120,10 +120,21 @@ public class SharedStoreStatusTest {
     assertEquals( 7_500L, me.get( "clockStopMs" ) );
     assertEquals( false, me.get( "pickingUpRuns" ) );
     assertEquals( List.of( "VERSION", "PAUSED_FOR_ALL" ), me.get( "holdReasons" ) );
+    assertEquals( true, me.get( "runsSchedules" ) );
     List<Map<String, Object>> servers = (List<Map<String, Object>>) h.get( "servers" );
     assertEquals( 1, servers.size() );
     assertEquals( "b", servers.get( 0 ).get( "name" ) );
     assertEquals( false, servers.get( 0 ).get( "sameVersion" ) );
+  }
+
+  /** CWBA-603: a server set not to run schedules says so, and that isn't listed as a hold. */
+  @Test
+  @SuppressWarnings( "unchecked" )
+  public void aServerThatRunsNoSchedulesSaysSo() throws Exception {
+    gate.forReason( RunSchedulesSwitch.REASON ).stopPickingUp();
+    Map<String, Object> me = (Map<String, Object>) status.health().get( "thisServer" );
+    assertEquals( false, me.get( "runsSchedules" ) );
+    assertEquals( List.of(), me.get( "holdReasons" ) );
   }
 
   @Test

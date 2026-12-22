@@ -120,6 +120,20 @@ public class RunJournalTest {
     assertEquals( RunJournal.FAILED, a.find( job, T0 + 5_000 ).state );
   }
 
+  @Test
+  public void aRunPutBackForLaterIsWrittenAsWaitingAndNotRunAgain() throws Exception {
+    // CWBA-713: its owner already had their limit of background runs going (CWBA-482)
+    RunJournal a = server( "a" );
+    JobExecutionContext waiting = run( T0, false, 0 );
+    when( waiting.get( PerPersonRuns.DEFERRED ) ).thenReturn( Boolean.TRUE );
+    a.jobToBeExecuted( waiting );
+    a.jobWasExecuted( waiting, null );
+    assertEquals( RunJournal.WAITING, a.find( job, T0 ).state );
+
+    RunJournal b = server( "b" );
+    assertTrue( "its later run is a job of its own", b.finished( run( T0 + 18_000, true, T0 ) ) );
+  }
+
   /** Spike CWBA-600 test 2: a run that finished 1 ms before its server was killed was run again. */
   @Test
   public void aRunThatHadFinishedIsNotRunAgain() throws Exception {
@@ -171,6 +185,31 @@ public class RunJournalTest {
     assertEquals( 1, server( "b" ).markInterrupted( 7_500 ) );
     assertEquals( RunJournal.INTERRUPTED, server( "b" ).find( job, T0 ).state );
     assertEquals( RunJournal.RUNNING, server( "b" ).find( job, T0 + 5_000 ).state );
+  }
+
+  @Test
+  public void aQueuedRunLeftRunningIsTheQueuesToGiveBackNotMarkedInterrupted() throws Exception {
+    server( "a" ).jobToBeExecuted( run( T0, false, 0 ) );
+    try ( Statement s = keepAlive.createStatement() ) {
+      s.execute( "INSERT INTO QRTZ6_SCHEDULER_STATE VALUES ('PentahoQuartzScheduler', 'a', " + T0 + ", 7500)" );
+      s.execute( "CREATE TABLE QRTZ6_HELIX_RUN_QUEUE (SCHED_NAME VARCHAR(120), JOB_NAME VARCHAR(200),"
+        + " JOB_GROUP VARCHAR(200), DUE_TIME BIGINT)" );
+      s.execute( "INSERT INTO QRTZ6_HELIX_RUN_QUEUE VALUES ('PentahoQuartzScheduler', '" + job.getName() + "', '"
+        + job.getGroup() + "', " + T0 + ")" );
+    }
+    now = T0 + 60_000;
+    RunJournal b = server( "b" );
+    b.setQueueTable( "QRTZ6_HELIX_RUN_QUEUE" );
+    assertEquals( 0, b.markInterrupted( 7_500 ) );
+    assertEquals( RunJournal.RUNNING, b.find( job, T0 ).state );
+
+    // the queue runs it again on c: the journal shows where it was cut off
+    JobExecutionContext again = run( T0, false, 0 );
+    org.mockito.Mockito.when( again.get( RunQueue.INTERRUPTED_ON ) ).thenReturn( "a" );
+    server( "c" ).jobToBeExecuted( again );
+    RunJournal.Run r = b.find( job, T0 );
+    assertEquals( "c", r.server );
+    assertEquals( "a", r.interruptedOn );
   }
 
   @Test

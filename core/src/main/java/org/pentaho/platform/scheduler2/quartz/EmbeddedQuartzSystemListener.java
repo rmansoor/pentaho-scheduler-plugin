@@ -71,6 +71,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
   private ScheduledExecutorService clockTimer;
   /** CWBA-698: sends failure mail for interrupted runs, away from the checks. */
   private ScheduledExecutorService mailTimer;
+  private RunQueue runQueue;
   /** CWBA-601: servers sharing a schedule store compare plugin versions; the older ones stop picking up runs. */
   private VersionCheck versionCheck;
   private PickupGate gate;
@@ -129,10 +130,14 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
             logger.error( "The scheduler is not started: " + refused );
             return false;
           }
+          if ( !useJsonJobData( ds, quartzProps ) ) {
+            return false;
+          }
           clockCheck = ClockCheck.forStore( ds, quartzProps );
           quartzDs = ds;
           useSharedClockJobStore( quartzProps );
           useBatchPickup( quartzProps );
+          useUniqueInstanceIds( quartzProps );
           quartzPropsUsed = quartzProps;
         }
         QuartzScheduler scheduler = (QuartzScheduler) PentahoSystem.get( IScheduler.class, "IScheduler2", null ); //$NON-NLS-1$
@@ -220,7 +225,14 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
         if ( logger.isDebugEnabled() ) {
           logger.debug( "System has properly initialized. Starting the scheduler now" );
         }
+        watchFailedRuns( scheduler );
+        startRunQueue( scheduler );
         if ( clockCheck == null ) {
+          if ( !RunSchedulesSwitch.runsSchedules( quartzPropsUsed, System.getProperties() ) ) {
+            // CWBA-603: without a shared store no other server would run this server's schedules
+            getLogger().warn( RunSchedulesSwitch.PROPERTY + "=false is ignored: this server's schedule store isn't "
+              + "shared, so it runs its own schedules" );
+          }
           startScheduler( scheduler );
         } else {
           // shared store: the clock (CWBA-690) and plugin version (CWBA-601) checks may hold the scheduler; the
@@ -239,6 +251,14 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
               instanceIdOf( scheduler ), () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
             scheduler.getQuartzScheduler().getListenerManager().addJobListener( runJournal );
             noOverlap.setRunJournal( runJournal );
+            if ( runQueue != null ) {
+              RunJournal journal = runJournal;
+              runQueue.setFinished( ( job, due ) -> {
+                RunJournal.Run run = journal.find( job, due );
+                return run != null && ( RunJournal.DONE.equals( run.state ) || RunJournal.FAILED.equals( run.state ) );
+              } );
+              runJournal.setQueueTable( runQueue.table() );
+            }
             // CWBA-698: a cut-off run that doesn't run again sends the schedule's failure mail, from one server
             runJournal.setOnInterrupted( interruptedRunMail( scheduler, runJournal ) );
             scheduler.requestRecoveryForAll();
@@ -269,11 +289,23 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
                 return false;
               }
             }, System::currentTimeMillis ) );
+          // CWBA-603: a server set not to run schedules stays held for good; nothing in the timer releases it
+          boolean runsSchedules = RunSchedulesSwitch.runsSchedules( quartzPropsUsed, System.getProperties() );
+          scheduler.setRunsSchedules( runsSchedules );
+          if ( !runsSchedules ) {
+            try {
+              gate.forReason( RunSchedulesSwitch.REASON ).stopPickingUp();
+            } catch ( Exception e ) {
+              throw new org.pentaho.platform.api.scheduler2.SchedulerException( e );
+            }
+            getLogger().info( "This server doesn't run schedules (" + RunSchedulesSwitch.PROPERTY + "=false): it stores "
+              + "schedules in the shared store, and the servers that run schedules run them" );
+          }
           clockCheck.check( gate.forReason( "clock" ) );
           versionCheck.check( gate.forReason( VersionCheck.REASON ) );
           if ( gate.startIfFree() ) {
             startScheduler( scheduler );
-          } else {
+          } else if ( runsSchedules ) {
             getLogger().error( "The scheduler is not picking up runs yet: " + String.join( ", ", gate.reasons() ) );
           }
         }
@@ -361,6 +393,37 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
   static final String JOB_STORE_CLASS = "org.quartz.jobStore.class";
   static final long PAUSE_POLL_MS = 5_000;
 
+  /**
+   * Schedule data is stored as JSON (CWBA-613): the configured database delegate is swapped for its JSON counterpart,
+   * and data an earlier release stored in Java's serialized format is converted once, its original bytes kept in
+   * {@value org.pentaho.platform.scheduler2.quartz.jobdata.SerializedJobDataConversion#BACKUP}. A failed conversion
+   * doesn't stop the scheduler: the old data stays readable through the allow-list, and the next start tries again.
+   *
+   * @return false if the scheduler must not start: the delegate can't store JSON
+   */
+  boolean useJsonJobData( DataSource ds, Properties quartzProps ) {
+    try {
+      org.pentaho.platform.scheduler2.quartz.jobdata.JsonJobData.useJsonDelegate( quartzProps );
+    } catch ( IllegalArgumentException e ) {
+      logger.error( "The scheduler is not started: " + e.getMessage() );
+      return false;
+    }
+    try {
+      org.pentaho.platform.scheduler2.quartz.jobdata.SerializedJobDataConversion.Result r =
+        org.pentaho.platform.scheduler2.quartz.jobdata.SerializedJobDataConversion.convert( ds, quartzProps );
+      if ( r.converted > 0 || r.unreadable > 0 ) {
+        logger.info( "Schedule data in the earlier format: " + r );
+      }
+      if ( r.unreadable > 0 ) {
+        logger.warn( r.unreadable + " stored schedule value(s) hold data that isn't allowed; those schedules won't run. "
+          + "See the warnings above for which ones." );
+      }
+    } catch ( SQLException | RuntimeException e ) {
+      logger.error( "Couldn't convert schedule data in the earlier format; it stays readable and is tried again at the next start", e );
+    }
+    return true;
+  }
+
   /** With a shared store, Quartz's JobStoreTX becomes {@link SharedClockJobStore} (CWBA-690); other classes stay. */
   static void useSharedClockJobStore( Properties quartzProps ) {
     if ( SharedStoreChecks.isClustered( quartzProps ) && org.quartz.impl.jdbcjobstore.JobStoreTX.class.getName().equals(
@@ -381,6 +444,19 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
     if ( SharedStoreChecks.isClustered( quartzProps ) ) {
       quartzProps.putIfAbsent( BATCH_MAX, "10" );
       quartzProps.putIfAbsent( BATCH_AHEAD, "1000" );
+    }
+  }
+
+  static final String INSTANCE_ID_GENERATOR = "org.quartz.scheduler.instanceIdGenerator.class";
+
+  /**
+   * CWBA-603: with a shared store and {@code instanceId = AUTO}, ids that differ between servers on one host too
+   * (see {@link HelixInstanceIdGenerator}). A generator set in quartz.properties is kept.
+   */
+  static void useUniqueInstanceIds( Properties quartzProps ) {
+    if ( SharedStoreChecks.isClustered( quartzProps )
+      && "AUTO".equals( quartzProps.getProperty( SharedStoreChecks.INSTANCE_ID, "" ).trim() ) ) {
+      quartzProps.putIfAbsent( INSTANCE_ID_GENERATOR, HelixInstanceIdGenerator.class.getName() );
     }
   }
 
@@ -406,6 +482,63 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
       return scheduler.getQuartzScheduler().getSchedulerInstanceId();
     } catch ( org.quartz.SchedulerException e ) {
       throw new IllegalStateException( e );
+    }
+  }
+
+  /**
+   * CWBA-504: keeps each schedule's failed last run, and why, in the schedule store, on one server or several. Without a
+   * database store there is nowhere to keep it, and nothing is shown.
+   */
+  private void watchFailedRuns( QuartzScheduler scheduler ) {
+    if ( quartzDs == null || quartzPropsUsed == null ) {
+      return;
+    }
+    try {
+      LastRunFailures failures = new LastRunFailures( quartzDs::getConnection,
+        quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),
+        quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim(),
+        () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
+      scheduler.getQuartzScheduler().getListenerManager().addJobListener( failures );
+      scheduler.setLastRunFailures( failures );
+    } catch ( org.quartz.SchedulerException | RuntimeException e ) {
+      logger.warn( "Failed scheduled runs won't be shown in the console: " + e.getMessage() );
+    }
+  }
+
+  /**
+   * CWBA-612: Studio background runs go through the run queue in the schedule store, on one server or several. Without
+   * a database store there's no queue, and CWBA-482's per-server limit applies.
+   */
+  private void startRunQueue( QuartzScheduler scheduler ) {
+    if ( quartzDs == null || quartzPropsUsed == null ) {
+      return;
+    }
+    try {
+      RunQueue queue = new RunQueue( quartzDs::getConnection,
+        quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),
+        quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim(),
+        instanceIdOf( scheduler ), RunQueue::slotsSetting, PerPersonRuns::limit,
+        () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
+      queue.setRunner( new QueuedRunner( () -> {
+        try {
+          return scheduler.getQuartzScheduler();
+        } catch ( org.quartz.SchedulerException e ) {
+          throw new IllegalStateException( e );
+        }
+      } ) );
+      ClockCheck.Runs runs = runsOf( scheduler );
+      queue.setMayClaim( () -> {
+        try {
+          return runs.isPickingUp();
+        } catch ( Exception e ) {
+          return false;
+        }
+      } );
+      queue.start();
+      runQueue = queue;
+      RunQueue.setActive( queue );
+    } catch ( java.sql.SQLException | RuntimeException e ) {
+      logger.warn( "The run queue isn't used; Studio background runs are limited per server: " + e.getMessage() );
     }
   }
 
@@ -536,6 +669,10 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
    * @see org.pentaho.core.system.IPentahoSystemListener#shutdown()
    */
   public void shutdown() {
+    if ( runQueue != null ) {
+      runQueue.stop();
+      runQueue = null;
+    }
     if ( clockTimer != null ) {
       clockTimer.shutdownNow();
       clockTimer = null;

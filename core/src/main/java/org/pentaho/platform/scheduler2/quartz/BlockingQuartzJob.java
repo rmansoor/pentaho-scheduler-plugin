@@ -65,10 +65,13 @@ public class BlockingQuartzJob implements Job {
                 + "' attempted to run during a blockout period.  This job was not executed" );
       }
     } catch ( ActionAdapterQuartzJob.LoggingJobExecutionException le ) {
-      // thrown by the execution code - if execution fails, there only thing we do is to write to pro_audit table failing message,
-      // no point in trying to execute the job again
+      // thrown by the execution code (and logged there). The job isn't run again: the exception doesn't ask Quartz to
+      // refire it. CWBA-731: it still goes to Quartz, so the job listeners (run journal, last-run failure) see the run
+      // failed rather than worked. The audit row is written first, in the finally block.
       end = System.currentTimeMillis();
       messageType = jobRestarted ? MessageTypes.RECREATED_INSTANCE_FAILED : MessageTypes.INSTANCE_FAILED;
+      le.setRefireImmediately( false );
+      throw le;
     } catch ( SchedulerException e ) {
       end = System.currentTimeMillis();
       messageType = jobRestarted ? MessageTypes.RECREATED_INSTANCE_FAILED : MessageTypes.INSTANCE_FAILED;

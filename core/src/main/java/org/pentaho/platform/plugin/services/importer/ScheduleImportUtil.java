@@ -166,13 +166,14 @@ public class ScheduleImportUtil implements IImportHelper {
                 }
               } catch ( Exception ex ) {
                 // log it and keep going. we shouldn't stop processing all schedules just because one fails.
+                // CWBA-404: name the first attempt's cause too; the retry's "file not found" used to hide it
                 solutionImportHandler.getLogger().error( Messages.getInstance()
-                  .getString( "SolutionImportHandler.ERROR_0001_ERROR_CREATING_SCHEDULE", "[ " + jobScheduleRequest.getJobName() + " ] cause [ " + ex.getMessage() + " ]" ), ex );
+                  .getString( "SolutionImportHandler.ERROR_0001_ERROR_CREATING_SCHEDULE", "[ " + jobScheduleRequest.getJobName() + " ] cause [ " + e.getMessage() + " ], then with underscores [ " + ex.getMessage() + " ]" ), ex );
               }
             } else {
               // log it and keep going. we shouldn't stop processing all schedules just because one fails.
               solutionImportHandler.getLogger().error( Messages.getInstance()
-                .getString( "SolutionImportHandler.ERROR_0001_ERROR_CREATING_SCHEDULE", "[ " + jobScheduleRequest.getJobName() + " ]" ) );
+                .getString( "SolutionImportHandler.ERROR_0001_ERROR_CREATING_SCHEDULE", "[ " + jobScheduleRequest.getJobName() + " ] cause [ " + e.getMessage() + " ]" ) );
             }
           }
         } else {
