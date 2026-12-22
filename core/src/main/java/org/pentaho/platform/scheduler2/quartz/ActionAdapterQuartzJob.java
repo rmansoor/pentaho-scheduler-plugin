@@ -196,7 +196,14 @@ public class ActionAdapterQuartzJob implements Job {
     }
 
     // Invoke the action and get the status of the invocation
-    final IActionInvokeStatus status = actionInvoker.invokeAction( actionBean, actionUser, invokeParams( params, context ) );
+    final IActionInvokeStatus status;
+    // CWBA-482: at most N Studio background runs per person on this server; over that, the run is put back for later
+    try ( PerPersonRuns.Slot slot = PerPersonRuns.enter( actionBean, actionUser, params, context ) ) {
+      if ( !slot.runs() ) {
+        return;
+      }
+      status = actionInvoker.invokeAction( actionBean, actionUser, invokeParams( params, context ) );
+    }
 
     // Status may not be available for remote execution, which is expected
     if ( status == null ) {
