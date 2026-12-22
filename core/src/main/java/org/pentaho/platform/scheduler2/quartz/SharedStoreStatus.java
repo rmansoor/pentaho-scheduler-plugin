@@ -33,22 +33,30 @@ public class SharedStoreStatus {
   public static final String SKIPPED_OVERLAP = "SKIPPED_OVERLAP";
   public static final String MISSED = "MISSED";
   public static final String SKIPPED_PAUSED = "SKIPPED_PAUSED";
+  /** CWBA-606: a run, with the server that ran it; detail is RUNNING, DONE or FAILED. */
+  public static final String RAN = "RAN";
+  /** CWBA-606: a run cut off on one server ({@code detail}) that ran again on another ({@code server}). */
+  public static final String RECOVERED = "RECOVERED";
+  /** CWBA-606: a run cut off when its server stopped, and not run again. */
+  public static final String INTERRUPTED = "INTERRUPTED";
 
   private final String instanceId;
   private final ClockCheck clock;
   private final VersionCheck version;
   private final SkippedRuns skipped;
+  private final RunJournal journal;
   private final ClusterPause pause;
   private final PickupGate gate;
   private final BooleanSupplier pickingUp;
   private final LongSupplier now;
 
   public SharedStoreStatus( String instanceId, ClockCheck clock, VersionCheck version, SkippedRuns skipped,
-                            ClusterPause pause, PickupGate gate, BooleanSupplier pickingUp, LongSupplier now ) {
+                            RunJournal journal, ClusterPause pause, PickupGate gate, BooleanSupplier pickingUp, LongSupplier now ) {
     this.instanceId = instanceId;
     this.clock = clock;
     this.version = version;
     this.skipped = skipped;
+    this.journal = journal;
     this.pause = pause;
     this.gate = gate;
     this.pickingUp = pickingUp;
@@ -86,9 +94,34 @@ public class SharedStoreStatus {
 
   /** {@code {events:[{at, kind, server, detail}]}}, newest first. */
   public Map<String, Object> events( JobKey job, int limit ) throws SQLException {
+    int max = Math.max( 1, Math.min( limit, 500 ) );
     List<Map<String, Object>> events = new ArrayList<>();
-    for ( SkippedRuns.Skipped k : skipped.list( job, Math.max( 1, Math.min( limit, 500 ) ) ) ) {
+    for ( SkippedRuns.Skipped k : skipped.list( job, max ) ) {
       events.add( event( k ) );
+    }
+    if ( journal != null ) {
+      for ( RunJournal.Run r : journal.list( job, max ) ) {
+        Map<String, Object> e = new LinkedHashMap<>();
+        e.put( "at", r.due.getTime() );
+        if ( RunJournal.INTERRUPTED.equals( r.state ) ) {
+          e.put( "kind", INTERRUPTED );
+          e.put( "server", r.server );
+          e.put( "detail", null );
+        } else if ( r.interruptedOn != null ) {
+          e.put( "kind", RECOVERED );
+          e.put( "server", r.server );
+          e.put( "detail", r.interruptedOn );
+        } else {
+          e.put( "kind", RAN );
+          e.put( "server", r.server );
+          e.put( "detail", r.state );
+        }
+        events.add( e );
+      }
+      events.sort( ( a, b ) -> Long.compare( (Long) b.get( "at" ), (Long) a.get( "at" ) ) );
+      if ( events.size() > max ) {
+        events = new ArrayList<>( events.subList( 0, max ) );
+      }
     }
     Map<String, Object> out = new LinkedHashMap<>();
     out.put( "events", events );

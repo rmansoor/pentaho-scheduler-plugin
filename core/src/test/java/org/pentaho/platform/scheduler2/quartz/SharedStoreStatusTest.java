@@ -72,7 +72,7 @@ public class SharedStoreStatusTest {
       new VersionCheck.Version( "11.1.0.0", "1" ), () -> T0 );
     new VersionCheck( ds, "QRTZ6_", "PentahoQuartzScheduler", 7_500, () -> "b",
       new VersionCheck.Version( "11.1.0.1", "1" ), () -> T0 ).check( gate.forReason( "other" ) );
-    status = new SharedStoreStatus( "a", clock, version, skipped, pause, gate, () -> false, () -> T0 );
+    status = new SharedStoreStatus( "a", clock, version, skipped, null, pause, gate, () -> false, () -> T0 );
   }
 
   @After

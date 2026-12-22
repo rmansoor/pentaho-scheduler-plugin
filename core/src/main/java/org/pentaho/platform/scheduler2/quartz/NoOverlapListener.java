@@ -59,6 +59,7 @@ public class NoOverlapListener extends TriggerListenerSupport {
   private final SkippedRuns skipped;
   private final LongSupplier clock;
   private volatile ClusterPause clusterPause;
+  private volatile RunJournal journal;
 
   public NoOverlapListener( SkippedRuns.Connections connections, String prefix, String schedName, String instanceId,
                             LongSupplier clock ) {
@@ -75,6 +76,11 @@ public class NoOverlapListener extends TriggerListenerSupport {
     this.clusterPause = clusterPause;
   }
 
+  /** CWBA-606: a run Quartz runs again after its server died is skipped when the original had finished. */
+  public void setRunJournal( RunJournal journal ) {
+    this.journal = journal;
+  }
+
   public SkippedRuns skippedRuns() {
     return skipped;
   }
@@ -86,6 +92,19 @@ public class NoOverlapListener extends TriggerListenerSupport {
 
   @Override
   public boolean vetoJobExecution( Trigger trigger, JobExecutionContext context ) {
+    RunJournal j = journal;
+    if ( j != null && context.isRecovering() ) {
+      try {
+        if ( j.finished( context ) ) {
+          logger.info( "Not running " + trigger.getJobKey() + " again: its run due " + new Date( RunJournal.dueTime(
+            context ) ) + " had finished before its server stopped" );
+          return true;
+        }
+      } catch ( SQLException e ) {
+        logger.warn( "Couldn't check whether the cut-off run of " + trigger.getJobKey() + " had finished; running it"
+          + " again: " + e.getMessage() );
+      }
+    }
     Date due = context.getScheduledFireTime();
     if ( due == null ) {
       return false;

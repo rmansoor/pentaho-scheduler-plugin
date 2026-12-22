@@ -1,0 +1,325 @@
+/*! ******************************************************************************
+ *
+ * Pentaho
+ *
+ * Copyright (C) 2026 by Pentaho Canada Inc. : http://www.pentaho.com
+ *
+ * Use of this software is governed by the Business Source License included
+ * in the LICENSE.TXT file.
+ *
+ * Change Date: 2030-06-15
+ ******************************************************************************/
+package org.pentaho.platform.scheduler2.quartz;
+
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
+import org.quartz.JobExecutionContext;
+import org.quartz.JobExecutionException;
+import org.quartz.JobKey;
+import org.quartz.JobListener;
+
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.function.LongSupplier;
+
+/**
+ * Which server ran each run of a schedule, and whether it finished (CWBA-606), in the shared schedule store:
+ * {@code <prefix>HELIX_RUNS}, made when missing, kept {@link SkippedRuns#KEEP_DAYS} days.
+ *
+ * <ul>
+ *   <li>A run is written as RUNNING when it starts and DONE or FAILED when it ends, each in its own transaction.</li>
+ *   <li>When a server stops checking in, Quartz runs its cut-off runs again on another server (schedules request
+ *   recovery, decided 2026-12-22). That run keeps the original due time; before it starts, {@link #finished} tells
+ *   whether the original run had in fact finished (it can end just before its server dies, which Quartz can't tell),
+ *   and then the run is skipped. Otherwise it is written as RECOVERED, naming the server it was cut off on.</li>
+ *   <li>Runs left RUNNING on a server that stopped checking in, and not run again, are marked INTERRUPTED by
+ *   {@link #markInterrupted}.</li>
+ * </ul>
+ */
+public class RunJournal implements JobListener {
+
+  public static final String NAME = "helix-run-journal";
+  public static final String RUNNING = "RUNNING";
+  public static final String DONE = "DONE";
+  public static final String FAILED = "FAILED";
+  public static final String INTERRUPTED = "INTERRUPTED";
+
+  /** One run. */
+  public static final class Run {
+    public final JobKey job;
+    public final Date due;
+    public final Date started;
+    public final Date ended;
+    public final String state;
+    public final String server;
+    /** The server the run was cut off on, when it ran again; else {@code null}. */
+    public final String interruptedOn;
+
+    Run( JobKey job, Date due, Date started, Date ended, String state, String server, String interruptedOn ) {
+      this.job = job;
+      this.due = due;
+      this.started = started;
+      this.ended = ended;
+      this.state = state;
+      this.server = server;
+      this.interruptedOn = interruptedOn;
+    }
+  }
+
+  private static final Log logger = LogFactory.getLog( RunJournal.class );
+
+  private final SkippedRuns.Connections connections;
+  private final String prefix;
+  private final String schedName;
+  private final String instanceId;
+  private final LongSupplier clock;
+  private volatile boolean tableChecked;
+
+  public RunJournal( SkippedRuns.Connections connections, String prefix, String schedName, String instanceId,
+                     LongSupplier clock ) {
+    this.connections = connections;
+    this.prefix = prefix;
+    this.schedName = schedName;
+    this.instanceId = instanceId;
+    this.clock = clock;
+  }
+
+  @Override
+  public String getName() {
+    return NAME;
+  }
+
+  /** The due time a run belongs to: for a run Quartz runs again after a server died, the original one. */
+  static long dueTime( JobExecutionContext context ) {
+    if ( context.isRecovering() ) {
+      // the original run's due time; Quartz's FAILED_JOB_ORIGINAL_TRIGGER_FIRETIME is when it actually fired
+      Object original = context.getMergedJobDataMap()
+        .get( org.quartz.Scheduler.FAILED_JOB_ORIGINAL_TRIGGER_SCHEDULED_FIRETIME_IN_MILLISECONDS );
+      if ( original != null ) {
+        try {
+          return Long.parseLong( String.valueOf( original ) );
+        } catch ( NumberFormatException e ) {
+          // fall through
+        }
+      }
+    }
+    return context.getScheduledFireTime() == null ? 0 : context.getScheduledFireTime().getTime();
+  }
+
+  /** For a run Quartz runs again: whether its original run had finished, so it mustn't run again. */
+  public boolean finished( JobExecutionContext context ) throws SQLException {
+    if ( !context.isRecovering() ) {
+      return false;
+    }
+    Run run = find( context.getJobDetail().getKey(), dueTime( context ) );
+    return run != null && ( DONE.equals( run.state ) || FAILED.equals( run.state ) );
+  }
+
+  @Override
+  public void jobToBeExecuted( JobExecutionContext context ) {
+    JobKey job = context.getJobDetail().getKey();
+    long due = dueTime( context );
+    try ( Connection c = open() ) {
+      Run before = context.isRecovering() ? find( c, job, due ) : null;
+      String cutOffOn = before != null && !instanceId.equals( before.server ) ? before.server : null;
+      if ( context.isRecovering() ) {
+        logger.warn( "Running " + job + " (due " + new Date( due ) + ") again: it was cut off"
+          + ( cutOffOn == null ? "" : " on " + cutOffOn ) );
+      }
+      upsert( c, job, due, clock.getAsLong(), null, RUNNING, cutOffOn );
+    } catch ( SQLException e ) {
+      logger.warn( "Couldn't write the start of " + job + " in the run journal: " + e.getMessage() );
+    }
+  }
+
+  @Override
+  public void jobWasExecuted( JobExecutionContext context, JobExecutionException error ) {
+    JobKey job = context.getJobDetail().getKey();
+    try ( Connection c = open() ) {
+      try ( PreparedStatement s = c.prepareStatement( "UPDATE " + table() + " SET ENDED = ?, STATE = ? WHERE"
+        + " SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND DUE_TIME = ?" ) ) {
+        s.setLong( 1, clock.getAsLong() );
+        s.setString( 2, error == null ? DONE : FAILED );
+        s.setString( 3, schedName );
+        s.setString( 4, job.getName() );
+        s.setString( 5, job.getGroup() );
+        s.setLong( 6, dueTime( context ) );
+        s.executeUpdate();
+      }
+    } catch ( SQLException e ) {
+      logger.warn( "Couldn't write the end of " + job + " in the run journal: " + e.getMessage() );
+    }
+  }
+
+  @Override
+  public void jobExecutionVetoed( JobExecutionContext context ) {
+    // a skipped run is recorded by NoOverlapListener
+  }
+
+  /**
+   * Marks runs still RUNNING on servers that stopped checking in (and weren't run again) as INTERRUPTED.
+   *
+   * @return how many were marked
+   */
+  public int markInterrupted( long checkinIntervalMs ) throws SQLException {
+    long deadBefore = clock.getAsLong() - checkinIntervalMs - 7_500;
+    try ( Connection c = open();
+          PreparedStatement s = c.prepareStatement( "UPDATE " + table() + " SET STATE = '" + INTERRUPTED + "' WHERE"
+            + " SCHED_NAME = ? AND STATE = '" + RUNNING + "' AND STARTED < ? AND NOT EXISTS (SELECT 1 FROM " + prefix
+            + "SCHEDULER_STATE s WHERE s.SCHED_NAME = " + table() + ".SCHED_NAME AND s.INSTANCE_NAME = " + table()
+            + ".INSTANCE_NAME AND s.LAST_CHECKIN_TIME >= ?)" ) ) {
+      s.setString( 1, schedName );
+      s.setLong( 2, deadBefore );
+      s.setLong( 3, deadBefore );
+      int n = s.executeUpdate();
+      if ( n > 0 ) {
+        logger.warn( n + " scheduled run(s) were interrupted: their server stopped" );
+      }
+      return n;
+    }
+  }
+
+  /** A schedule's runs, newest due time first. */
+  public List<Run> list( JobKey job, int max ) throws SQLException {
+    List<Run> out = new ArrayList<>();
+    try ( Connection c = connections.get() ) {
+      if ( !tableExists( c ) ) {
+        return out;
+      }
+      try ( PreparedStatement s = c.prepareStatement( "SELECT DUE_TIME, STARTED, ENDED, STATE, INSTANCE_NAME,"
+        + " INTERRUPTED_ON FROM " + table() + " WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ?"
+        + " ORDER BY DUE_TIME DESC" ) ) {
+        s.setString( 1, schedName );
+        s.setString( 2, job.getName() );
+        s.setString( 3, job.getGroup() );
+        s.setMaxRows( max );
+        try ( ResultSet r = s.executeQuery() ) {
+          while ( r.next() && out.size() < max ) {
+            out.add( run( job, r ) );
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  Run find( JobKey job, long due ) throws SQLException {
+    try ( Connection c = open() ) {
+      return find( c, job, due );
+    }
+  }
+
+  private Run find( Connection c, JobKey job, long due ) throws SQLException {
+    try ( PreparedStatement s = c.prepareStatement( "SELECT DUE_TIME, STARTED, ENDED, STATE, INSTANCE_NAME,"
+      + " INTERRUPTED_ON FROM " + table() + " WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND DUE_TIME = ?" ) ) {
+      s.setString( 1, schedName );
+      s.setString( 2, job.getName() );
+      s.setString( 3, job.getGroup() );
+      s.setLong( 4, due );
+      try ( ResultSet r = s.executeQuery() ) {
+        return r.next() ? run( job, r ) : null;
+      }
+    }
+  }
+
+  private static Run run( JobKey job, ResultSet r ) throws SQLException {
+    long ended = r.getLong( 3 );
+    boolean noEnd = r.wasNull();
+    return new Run( job, new Date( r.getLong( 1 ) ), new Date( r.getLong( 2 ) ), noEnd ? null : new Date( ended ),
+      r.getString( 4 ), r.getString( 5 ), r.getString( 6 ) );
+  }
+
+  private void upsert( Connection c, JobKey job, long due, long started, Long ended, String state, String cutOffOn )
+    throws SQLException {
+    try ( PreparedStatement s = c.prepareStatement( "UPDATE " + table() + " SET STARTED = ?, ENDED = NULL, STATE = ?,"
+      + " INSTANCE_NAME = ?, INTERRUPTED_ON = ? WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND DUE_TIME = ?" ) ) {
+      s.setLong( 1, started );
+      s.setString( 2, state );
+      s.setString( 3, instanceId );
+      s.setString( 4, cutOffOn );
+      s.setString( 5, schedName );
+      s.setString( 6, job.getName() );
+      s.setString( 7, job.getGroup() );
+      s.setLong( 8, due );
+      if ( s.executeUpdate() > 0 ) {
+        return;
+      }
+    }
+    try ( PreparedStatement s = c.prepareStatement( "INSERT INTO " + table() + " (SCHED_NAME, JOB_NAME, JOB_GROUP,"
+      + " DUE_TIME, STARTED, STATE, INSTANCE_NAME, INTERRUPTED_ON) VALUES (?, ?, ?, ?, ?, ?, ?, ?)" ) ) {
+      s.setString( 1, schedName );
+      s.setString( 2, job.getName() );
+      s.setString( 3, job.getGroup() );
+      s.setLong( 4, due );
+      s.setLong( 5, started );
+      s.setString( 6, state );
+      s.setString( 7, instanceId );
+      s.setString( 8, cutOffOn );
+      s.executeUpdate();
+    }
+    try ( PreparedStatement s = c.prepareStatement( "DELETE FROM " + table()
+      + " WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND STARTED < ?" ) ) {
+      s.setString( 1, schedName );
+      s.setString( 2, job.getName() );
+      s.setString( 3, job.getGroup() );
+      s.setLong( 4, started - SkippedRuns.KEEP_DAYS * 86_400_000L );
+      s.executeUpdate();
+    }
+  }
+
+  /** A connection with auto-commit, so each write is its own transaction; the table is made when missing. */
+  private Connection open() throws SQLException {
+    Connection c = connections.get();
+    try {
+      c.setAutoCommit( true );
+      if ( !tableChecked ) {
+        ensureTable( c );
+        tableChecked = true;
+      }
+      return c;
+    } catch ( SQLException e ) {
+      c.close();
+      throw e;
+    }
+  }
+
+  String table() {
+    return prefix + "HELIX_RUNS";
+  }
+
+  private void ensureTable( Connection c ) throws SQLException {
+    if ( tableExists( c ) ) {
+      return;
+    }
+    try ( Statement s = c.createStatement() ) {
+      s.execute( "CREATE TABLE " + table() + " (SCHED_NAME VARCHAR(120) NOT NULL, JOB_NAME VARCHAR(200) NOT NULL,"
+        + " JOB_GROUP VARCHAR(200) NOT NULL, DUE_TIME NUMERIC(19, 0) NOT NULL, STARTED NUMERIC(19, 0) NOT NULL,"
+        + " ENDED NUMERIC(19, 0), STATE VARCHAR(16) NOT NULL, INSTANCE_NAME VARCHAR(200) NOT NULL,"
+        + " INTERRUPTED_ON VARCHAR(200), PRIMARY KEY (SCHED_NAME, JOB_NAME, JOB_GROUP, DUE_TIME))" );
+    } catch ( SQLException e ) {
+      if ( !tableExists( c ) ) {
+        throw e;
+      }
+    }
+  }
+
+  private boolean tableExists( Connection c ) throws SQLException {
+    DatabaseMetaData md = c.getMetaData();
+    for ( String name : new String[] { table(), table().toUpperCase( Locale.ROOT ), table().toLowerCase( Locale.ROOT ) } ) {
+      try ( ResultSet r = md.getTables( null, null, name, null ) ) {
+        if ( r.next() ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+}
