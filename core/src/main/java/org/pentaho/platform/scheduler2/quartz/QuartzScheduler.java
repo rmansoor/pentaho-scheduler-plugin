@@ -1323,6 +1323,10 @@ public class QuartzScheduler implements IScheduler {
       JobKey key = new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() );
       scheduler.deleteJob( key );
       forgetLastFailure( key );
+      RunQueue queue = RunQueue.active();
+      if ( queue != null ) {
+        queue.dropQueued( key ); // CWBA-612: its runs waiting in the queue go with it
+      }
     } catch ( org.quartz.SchedulerException e ) {
       throw new SchedulerException( Messages
         .getString( QUARTZ_SCHEDULER_ERROR_0005_FAILED_TO_PAUSE_JOBS ), e );

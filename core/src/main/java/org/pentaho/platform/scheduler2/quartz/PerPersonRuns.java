@@ -32,7 +32,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * How many background runs one person may have going at once on this server (CWBA-482), so that one person's many
+ * Only when there is no {@link RunQueue} (CWBA-612), which counts the same setting across all servers and is used
+ * whenever the schedules are in a database: how many background runs one person may have going at once on this server
+ * (CWBA-482), so that one person's many
  * slow analyses or reports don't take every scheduler thread from everyone else's schedules.
  *
  * <ul>
@@ -231,7 +233,7 @@ public final class PerPersonRuns {
     return Math.min( delay, 300_000L );
   }
 
-  private static boolean supersededRetry( Map<String, Object> params ) {
+  static boolean supersededRetry( Map<String, Object> params ) {
     Object of = params.get( RETRY_OF );
     Object since = params.get( RETRY_SINCE );
     if ( of == null || since == null ) {

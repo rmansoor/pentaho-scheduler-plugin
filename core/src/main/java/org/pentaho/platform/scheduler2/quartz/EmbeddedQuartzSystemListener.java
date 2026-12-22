@@ -71,6 +71,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
   private ScheduledExecutorService clockTimer;
   /** CWBA-698: sends failure mail for interrupted runs, away from the checks. */
   private ScheduledExecutorService mailTimer;
+  private RunQueue runQueue;
   /** CWBA-601: servers sharing a schedule store compare plugin versions; the older ones stop picking up runs. */
   private VersionCheck versionCheck;
   private PickupGate gate;
@@ -225,6 +226,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
           logger.debug( "System has properly initialized. Starting the scheduler now" );
         }
         watchFailedRuns( scheduler );
+        startRunQueue( scheduler );
         if ( clockCheck == null ) {
           if ( !RunSchedulesSwitch.runsSchedules( quartzPropsUsed, System.getProperties() ) ) {
             // CWBA-603: without a shared store no other server would run this server's schedules
@@ -249,6 +251,14 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
               instanceIdOf( scheduler ), () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
             scheduler.getQuartzScheduler().getListenerManager().addJobListener( runJournal );
             noOverlap.setRunJournal( runJournal );
+            if ( runQueue != null ) {
+              RunJournal journal = runJournal;
+              runQueue.setFinished( ( job, due ) -> {
+                RunJournal.Run run = journal.find( job, due );
+                return run != null && ( RunJournal.DONE.equals( run.state ) || RunJournal.FAILED.equals( run.state ) );
+              } );
+              runJournal.setQueueTable( runQueue.table() );
+            }
             // CWBA-698: a cut-off run that doesn't run again sends the schedule's failure mail, from one server
             runJournal.setOnInterrupted( interruptedRunMail( scheduler, runJournal ) );
             scheduler.requestRecoveryForAll();
@@ -495,6 +505,43 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
     }
   }
 
+  /**
+   * CWBA-612: Studio background runs go through the run queue in the schedule store, on one server or several. Without
+   * a database store there's no queue, and CWBA-482's per-server limit applies.
+   */
+  private void startRunQueue( QuartzScheduler scheduler ) {
+    if ( quartzDs == null || quartzPropsUsed == null ) {
+      return;
+    }
+    try {
+      RunQueue queue = new RunQueue( quartzDs::getConnection,
+        quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),
+        quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim(),
+        instanceIdOf( scheduler ), RunQueue::slotsSetting, PerPersonRuns::limit,
+        () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
+      queue.setRunner( new QueuedRunner( () -> {
+        try {
+          return scheduler.getQuartzScheduler();
+        } catch ( org.quartz.SchedulerException e ) {
+          throw new IllegalStateException( e );
+        }
+      } ) );
+      ClockCheck.Runs runs = runsOf( scheduler );
+      queue.setMayClaim( () -> {
+        try {
+          return runs.isPickingUp();
+        } catch ( Exception e ) {
+          return false;
+        }
+      } );
+      queue.start();
+      runQueue = queue;
+      RunQueue.setActive( queue );
+    } catch ( java.sql.SQLException | RuntimeException e ) {
+      logger.warn( "The run queue isn't used; Studio background runs are limited per server: " + e.getMessage() );
+    }
+  }
+
   private InterruptedRunMail interruptedRunMail( QuartzScheduler scheduler, RunJournal journal ) {
     mailTimer = Executors.newSingleThreadScheduledExecutor( r -> {
       Thread t = new Thread( r, "helix-scheduler-interrupted-mail" );
@@ -622,6 +669,10 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
    * @see org.pentaho.core.system.IPentahoSystemListener#shutdown()
    */
   public void shutdown() {
+    if ( runQueue != null ) {
+      runQueue.stop();
+      runQueue = null;
+    }
     if ( clockTimer != null ) {
       clockTimer.shutdownNow();
       clockTimer = null;

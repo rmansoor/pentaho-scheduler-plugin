@@ -109,6 +109,30 @@ public class ActionAdapterQuartzJob implements Job {
   }
 
   /**
+   * Puts a limited run in the run queue (CWBA-612) instead of running it here.
+   *
+   * @return true when it went in, or was dropped as an old put-back run its schedule has run past; then it doesn't run
+   *         here
+   */
+  static boolean queue( Object actionBean, String actionUser, Map<String, Object> params, JobExecutionContext context ) {
+    RunQueue queue = RunQueue.active();
+    if ( queue == null || actionUser == null || actionUser.isEmpty() || !PerPersonRuns.limited( actionBean ) ) {
+      return false;
+    }
+    if ( PerPersonRuns.supersededRetry( params ) ) {
+      // a run CWBA-482 put back, whose schedule has run since: the newer run replaced it
+      context.put( PerPersonRuns.DEFERRED, Boolean.TRUE );
+      return true;
+    }
+    if ( !queue.enqueue( context, actionUser ) ) {
+      return false;
+    }
+    context.put( PerPersonRuns.DEFERRED, Boolean.TRUE );
+    context.put( RunQueue.WENT_IN, Boolean.TRUE );
+    return true;
+  }
+
+  /**
    * CWBA-607: the due time of this run, in milliseconds, for the action only; for a run Quartz runs again after its
    * server died, the original due time. A pipeline handed to the run service names its run by schedule and due time, so
    * the same due time can't start a second run. Never stored with the schedule.
@@ -197,12 +221,20 @@ public class ActionAdapterQuartzJob implements Job {
 
     // Invoke the action and get the status of the invocation
     final IActionInvokeStatus status;
-    // CWBA-482: at most N Studio background runs per person on this server; over that, the run is put back for later
-    try ( PerPersonRuns.Slot slot = PerPersonRuns.enter( actionBean, actionUser, params, context ) ) {
-      if ( !slot.runs() ) {
-        return;
-      }
+    // CWBA-612: Studio background runs go through the run queue: the least busy server runs them, at most N per person
+    // across all servers. A run the queue hands back runs here and now.
+    if ( context.get( RunQueue.QUEUED_RUN ) != null ) {
       status = actionInvoker.invokeAction( actionBean, actionUser, invokeParams( params, context ) );
+    } else if ( queue( actionBean, actionUser, params, context ) ) {
+      return;
+    } else {
+      // CWBA-482, without a run queue: at most N per person on this server; over that, put back for later
+      try ( PerPersonRuns.Slot slot = PerPersonRuns.enter( actionBean, actionUser, params, context ) ) {
+        if ( !slot.runs() ) {
+          return;
+        }
+        status = actionInvoker.invokeAction( actionBean, actionUser, invokeParams( params, context ) );
+      }
     }
 
     // Status may not be available for remote execution, which is expected
