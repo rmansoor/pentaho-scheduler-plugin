@@ -445,13 +445,13 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
   @Override
   public String start() throws SchedulerException {
+    // CWBA-397: starting, pausing or shutting down the scheduler is an administrator's action
+    requireAdministrator();
     ClusterPause pause = clusterPause();
     if ( pause != null ) {
-      // CWBA-604: resumes every server sharing the schedule store; administrators only
-      if ( canAdminister() ) {
-        setClusterPaused( pause, false );
-      }
-    } else if ( isScheduleAllowed() ) {
+      // CWBA-604: resumes every server sharing the schedule store
+      setClusterPaused( pause, false );
+    } else {
       getScheduler().start();
     }
 
@@ -460,13 +460,12 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
   @Override
   public String pause() throws SchedulerException {
+    requireAdministrator();
     ClusterPause pause = clusterPause();
     if ( pause != null ) {
-      // CWBA-604: pauses every server sharing the schedule store; administrators only
-      if ( canAdminister() ) {
-        setClusterPaused( pause, true );
-      }
-    } else if ( isScheduleAllowed() ) {
+      // CWBA-604: pauses every server sharing the schedule store
+      setClusterPaused( pause, true );
+    } else {
       getScheduler().pause();
     }
 
@@ -475,11 +474,20 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
   @Override
   public String shutdown() throws SchedulerException {
-    if ( isScheduleAllowed() ) {
-      getScheduler().shutdown();
-    }
+    requireAdministrator();
+    getScheduler().shutdown();
 
     return getScheduler().getStatus().name();
+  }
+
+  /**
+   * CWBA-397: refuses callers without Administer Security. Before, a user with Schedule Content could pause, start or
+   * shut down a single server's scheduler, and others got a quiet 200 with the unchanged state.
+   */
+  protected void requireAdministrator() {
+    if ( !canAdminister() ) {
+      throw new SecurityException( "Only administrators can start, pause or shut down the scheduler" );
+    }
   }
 
   @Override

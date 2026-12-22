@@ -776,6 +776,7 @@ public class SchedulerResource implements ISchedulerResource {
   @Produces( "text/plain" )
   @StatusCodes( {
     @ResponseCode( code = 200, condition = "Successfully started the server." ),
+    @ResponseCode( code = 403, condition = "The caller is not an administrator." ),
     @ResponseCode( code = 500, condition = "An error occurred when resuming the scheduler." )
   } )
   public Response start() {
@@ -785,6 +786,9 @@ public class SchedulerResource implements ISchedulerResource {
       return buildPlainTextOkResponse( status );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
+    } catch ( SecurityException e ) {
+      // CWBA-397
+      return buildStatusResponse( FORBIDDEN );
     }
   }
 
@@ -811,6 +815,7 @@ public class SchedulerResource implements ISchedulerResource {
   @Produces( "text/plain" )
   @StatusCodes( {
     @ResponseCode( code = 200, condition = "Successfully paused the server." ),
+    @ResponseCode( code = 403, condition = "The caller is not an administrator." ),
     @ResponseCode( code = 500, condition = "An error occurred when pausing the scheduler." )
   } )
   public Response pause() {
@@ -819,6 +824,9 @@ public class SchedulerResource implements ISchedulerResource {
       return buildPlainTextOkResponse( schedulerService.pause() );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
+    } catch ( SecurityException e ) {
+      // CWBA-397
+      return buildStatusResponse( FORBIDDEN );
     }
   }
 
@@ -845,6 +853,7 @@ public class SchedulerResource implements ISchedulerResource {
   @Produces( "text/plain" )
   @StatusCodes( {
     @ResponseCode( code = 200, condition = "Successfully shut down the server." ),
+    @ResponseCode( code = 403, condition = "The caller is not an administrator." ),
     @ResponseCode( code = 500, condition = "An error occurred when shutting down the scheduler." )
   } )
   public Response shutdown() {
@@ -853,6 +862,9 @@ public class SchedulerResource implements ISchedulerResource {
       return buildPlainTextOkResponse( schedulerService.shutdown() );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
+    } catch ( SecurityException e ) {
+      // CWBA-397
+      return buildStatusResponse( FORBIDDEN );
     }
   }
 
