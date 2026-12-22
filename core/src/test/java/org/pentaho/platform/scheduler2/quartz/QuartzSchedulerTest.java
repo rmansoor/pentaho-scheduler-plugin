@@ -58,7 +58,9 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.pentaho.platform.api.scheduler2.IScheduler.RESERVEDMAPKEY_ACTIONUSER;
@@ -542,6 +544,7 @@ public class QuartzSchedulerTest {
     when( mockScheduler.getJobDetail( jobKey ) ).thenReturn( mockJobDetail );
     when( mockScheduler.getTriggersOfJob( jobKey ) ).thenAnswer( unused -> Collections.singletonList( trigger ) );
     when( mockScheduler.getTriggerState( trigger.getKey() ) ).thenReturn( Trigger.TriggerState.PAUSED );
+    when( mockScheduler.rescheduleJob( any( TriggerKey.class ), any( Trigger.class ) ) ).thenReturn( new Date() );
 
     SchedulerFactory mockSchedulerFactory = mock( SchedulerFactory.class );
     when( mockSchedulerFactory.getScheduler() ).thenReturn( mockScheduler );
@@ -552,7 +555,10 @@ public class QuartzSchedulerTest {
     quartzScheduler.resumeJob( TEST_JOB_ID );
 
     ArgumentCaptor<Trigger> triggerCaptor = ArgumentCaptor.forClass( Trigger.class );
-    verify( mockScheduler ).scheduleJob( any( JobDetail.class ), triggerCaptor.capture() );
+    // CWBA-602: only the trigger is replaced; the job is neither deleted nor created again
+    verify( mockScheduler ).rescheduleJob( eq( trigger.getKey() ), triggerCaptor.capture() );
+    verify( mockScheduler, never() ).deleteJob( any( JobKey.class ) );
+    verify( mockScheduler, never() ).scheduleJob( any( JobDetail.class ), any( Trigger.class ) );
     verify( mockScheduler ).pauseTrigger( triggerCaptor.getValue().getKey() );
     verify( mockScheduler ).resumeJob( jobKey );
 
@@ -585,6 +591,7 @@ public class QuartzSchedulerTest {
     when( mockScheduler.getJobDetail( jobKey ) ).thenReturn( mockJobDetail );
     when( mockScheduler.getTriggersOfJob( jobKey ) ).thenAnswer( unused -> Collections.singletonList( trigger ) );
     when( mockScheduler.getTriggerState( trigger.getKey() ) ).thenReturn( Trigger.TriggerState.PAUSED );
+    when( mockScheduler.rescheduleJob( any( TriggerKey.class ), any( Trigger.class ) ) ).thenReturn( new Date() );
 
     SchedulerFactory mockSchedulerFactory = mock( SchedulerFactory.class );
     when( mockSchedulerFactory.getScheduler() ).thenReturn( mockScheduler );
@@ -595,7 +602,7 @@ public class QuartzSchedulerTest {
     quartzScheduler.resumeJob( TEST_JOB_ID );
 
     ArgumentCaptor<Trigger> triggerCaptor = ArgumentCaptor.forClass( Trigger.class );
-    verify( mockScheduler ).scheduleJob( any( JobDetail.class ), triggerCaptor.capture() );
+    verify( mockScheduler ).rescheduleJob( eq( trigger.getKey() ), triggerCaptor.capture() );
     verify( mockScheduler ).resumeJob( jobKey );
     assertTrue( triggerCaptor.getValue() instanceof CronTrigger );
     assertEquals( trigger.getCalendarName(), triggerCaptor.getValue().getCalendarName() );

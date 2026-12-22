@@ -50,6 +50,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -145,11 +146,12 @@ public class QuartzSchedulerSaveExecutionDateTest {
     // Act
     mockQuartzScheduler.saveExecutionDate( jobKey, executionTime );
 
-    // Assert
-    verify( mockScheduler ).deleteJob( jobKey );
+    // Assert: the job's data is replaced in place (CWBA-602); it is neither deleted nor scheduled again
+    verify( mockScheduler, never() ).deleteJob( jobKey );
+    verify( mockScheduler, never() ).scheduleJob( any( JobDetail.class ), any( Trigger.class ) );
 
     ArgumentCaptor<JobDetail> jobDetailCaptor = ArgumentCaptor.forClass( JobDetail.class );
-    verify( mockScheduler ).scheduleJob( jobDetailCaptor.capture(), any( Trigger.class ) );
+    verify( mockScheduler ).addJob( jobDetailCaptor.capture(), eq( true ), eq( true ) );
     assertEquals( executionTime,
       jobDetailCaptor.getValue().getJobDataMap().get( QuartzScheduler.RESERVEDMAPKEY_LAST_EXECUTION_TIME ) );
   }
@@ -191,21 +193,17 @@ public class QuartzSchedulerSaveExecutionDateTest {
 
     mockQuartzScheduler.saveExecutionDate( jobKey, executionTime );
 
-    verify( mockScheduler ).deleteJob( jobKey );
+    // CWBA-602: the schedule (its trigger included) is left as it is; only the job's data is replaced
+    verify( mockScheduler, never() ).deleteJob( jobKey );
+    verify( mockScheduler, never() ).scheduleJob( any( JobDetail.class ), any( Trigger.class ) );
+    verify( mockScheduler, never() ).rescheduleJob( any( TriggerKey.class ), any( Trigger.class ) );
 
     ArgumentCaptor<JobDetail> jobDetailCaptor = ArgumentCaptor.forClass( JobDetail.class );
-    ArgumentCaptor<Trigger> triggerCaptor = ArgumentCaptor.forClass( Trigger.class );
-    verify( mockScheduler ).scheduleJob( jobDetailCaptor.capture(), triggerCaptor.capture() );
+    verify( mockScheduler ).addJob( jobDetailCaptor.capture(), eq( true ), eq( true ) );
     assertEquals( executionTime,
       jobDetailCaptor.getValue().getJobDataMap().get( QuartzScheduler.RESERVEDMAPKEY_LAST_EXECUTION_TIME ) );
-    Trigger scheduledTrigger = triggerCaptor.getValue();
-    assertTrue( scheduledTrigger instanceof CalendarIntervalTriggerImpl );
-    CalendarIntervalTriggerImpl t = (CalendarIntervalTriggerImpl) scheduledTrigger;
-    assertEquals( 5, t.getRepeatInterval() );
-    assertEquals( DateBuilder.IntervalUnit.MINUTE, t.getRepeatIntervalUnit() );
-    assertEquals( UTC_TIMEZONE, t.getTimeZone( ).getID( ) );
-    assertEquals( CalendarIntervalTrigger.MISFIRE_INSTRUCTION_DO_NOTHING, t.getMisfireInstruction() );
-    assertNotNull( t.getStartTime() );
+    assertEquals( 5, oldTrigger.getRepeatInterval() );
+    assertEquals( nextFireTime, oldTrigger.getNextFireTime() );
   }
 
   @Test
