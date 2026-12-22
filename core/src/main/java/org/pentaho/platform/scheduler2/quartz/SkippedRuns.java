@@ -145,6 +145,31 @@ public class SkippedRuns {
     return out;
   }
 
+  /** Each schedule's latest skipped due time, in one query; empty when nothing was recorded yet. */
+  public java.util.Map<JobKey, Skipped> latestPerJob() throws SQLException {
+    java.util.Map<JobKey, Skipped> out = new java.util.HashMap<>();
+    try ( Connection c = connections.get() ) {
+      if ( !tableExists( c ) ) {
+        return out;
+      }
+      try ( PreparedStatement s = c.prepareStatement( "SELECT s.JOB_NAME, s.JOB_GROUP, s.DUE_TIME, s.RECORDED_TIME,"
+        + " s.REASON, s.INSTANCE_NAME FROM " + table() + " s JOIN (SELECT JOB_NAME, JOB_GROUP, MAX(DUE_TIME) M FROM "
+        + table() + " WHERE SCHED_NAME = ? GROUP BY JOB_NAME, JOB_GROUP) m ON s.JOB_NAME = m.JOB_NAME AND s.JOB_GROUP ="
+        + " m.JOB_GROUP AND s.DUE_TIME = m.M WHERE s.SCHED_NAME = ?" ) ) {
+        s.setString( 1, schedName );
+        s.setString( 2, schedName );
+        try ( ResultSet r = s.executeQuery() ) {
+          while ( r.next() ) {
+            JobKey job = new JobKey( r.getString( 1 ), r.getString( 2 ) );
+            out.put( job, new Skipped( job, new Date( r.getLong( 3 ) ), new Date( r.getLong( 4 ) ), r.getString( 5 ),
+              r.getString( 6 ) ) );
+          }
+        }
+      }
+    }
+    return out;
+  }
+
   private boolean exists( Connection c, JobKey job, Date due ) throws SQLException {
     try ( PreparedStatement s = c.prepareStatement( "SELECT 1 FROM " + table()
       + " WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND DUE_TIME = ?" ) ) {

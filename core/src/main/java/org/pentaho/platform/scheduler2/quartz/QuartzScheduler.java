@@ -1441,6 +1441,17 @@ public class QuartzScheduler implements IScheduler {
   /** CWBA-604: with a shared schedule store, pause and resume apply to every server; {@code null} otherwise. */
   private volatile ClusterPause clusterPause;
 
+  /** CWBA-608: with a shared schedule store, what the console shows about it; {@code null} otherwise. */
+  private volatile SharedStoreStatus sharedStoreStatus;
+
+  public SharedStoreStatus getSharedStoreStatus() {
+    return sharedStoreStatus;
+  }
+
+  public void setSharedStoreStatus( SharedStoreStatus sharedStoreStatus ) {
+    this.sharedStoreStatus = sharedStoreStatus;
+  }
+
   public ClusterPause getClusterPause() {
     return clusterPause;
   }

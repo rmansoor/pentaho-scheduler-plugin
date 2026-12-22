@@ -95,6 +95,14 @@ public class ClockCheck {
   }
 
   /** The last measured difference (database minus this server, ms), or {@code null}. */
+  public long warnMs() {
+    return warnMs;
+  }
+
+  public long stopMs() {
+    return stopMs;
+  }
+
   public Long lastDifferenceMs() {
     return lastDifferenceMs;
   }
