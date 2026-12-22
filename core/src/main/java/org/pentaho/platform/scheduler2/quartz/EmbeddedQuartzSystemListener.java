@@ -69,6 +69,10 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
   /** CWBA-690: with a shared schedule store, compares this server's clock with the database's. */
   private ClockCheck clockCheck;
   private ScheduledExecutorService clockTimer;
+  /** CWBA-601: servers sharing a schedule store compare plugin versions; the older ones stop picking up runs. */
+  private VersionCheck versionCheck;
+  private PickupGate gate;
+  private DataSource quartzDs;
   private Properties quartzPropsUsed;
 
   private static boolean useNewDatasourceService = false;
@@ -120,6 +124,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
             return false;
           }
           clockCheck = ClockCheck.forStore( ds, quartzProps );
+          quartzDs = ds;
           useSharedClockJobStore( quartzProps );
           quartzPropsUsed = quartzProps;
         }
@@ -208,13 +213,23 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
         if ( logger.isDebugEnabled() ) {
           logger.debug( "System has properly initialized. Starting the scheduler now" );
         }
-        if ( clockCheck != null && clockCheck.check( runsOf( scheduler ) ) == ClockCheck.State.STOPPED ) {
-          // CWBA-690: not picking up runs with a clock this far off; the timer starts it once the clock is right
-          clockCheck.holdUntilInTime();
-        } else {
+        if ( clockCheck == null ) {
           startScheduler( scheduler );
+        } else {
+          // shared store: the clock (CWBA-690) and plugin version (CWBA-601) checks may hold the scheduler; the
+          // timer starts it once nothing holds it
+          gate = new PickupGate( runsOf( scheduler ) );
+          gate.beforeStart();
+          versionCheck = VersionCheck.forStore( quartzDs, quartzPropsUsed, () -> instanceIdOf( scheduler ) );
+          clockCheck.check( gate.forReason( "clock" ) );
+          versionCheck.check( gate.forReason( VersionCheck.REASON ) );
+          if ( gate.startIfFree() ) {
+            startScheduler( scheduler );
+          } else {
+            getLogger().error( "The scheduler is not picking up runs yet: " + String.join( ", ", gate.reasons() ) );
+          }
         }
-        startClockTimer( scheduler );
+        startClockTimer();
         if ( logger.isDebugEnabled() ) {
           logger.debug( "System has properly initialized. Finished starting the scheduler" );
         }
@@ -322,8 +337,16 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
     };
   }
 
-  private void startClockTimer( QuartzScheduler scheduler ) {
-    if ( clockCheck == null || clockTimer != null ) {
+  private static String instanceIdOf( QuartzScheduler scheduler ) {
+    try {
+      return scheduler.getQuartzScheduler().getSchedulerInstanceId();
+    } catch ( org.quartz.SchedulerException e ) {
+      throw new IllegalStateException( e );
+    }
+  }
+
+  private void startClockTimer() {
+    if ( clockCheck == null || gate == null || clockTimer != null ) {
       return;
     }
     long every = Long.parseLong( String.valueOf( quartzPropsUsed.getProperty( SharedStoreChecks.CHECKIN_INTERVAL,
@@ -333,8 +356,16 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
       t.setDaemon( true );
       return t;
     } );
-    ClockCheck.Runs runs = runsOf( scheduler );
-    clockTimer.scheduleWithFixedDelay( () -> clockCheck.check( runs ), every, every, TimeUnit.MILLISECONDS );
+    ClockCheck.Runs clockRuns = gate.forReason( "clock" );
+    ClockCheck.Runs versionRuns = gate.forReason( VersionCheck.REASON );
+    clockTimer.scheduleWithFixedDelay( () -> {
+      clockCheck.check( clockRuns );
+      versionCheck.check( versionRuns );
+    }, every, every, TimeUnit.MILLISECONDS );
+  }
+
+  public VersionCheck getVersionCheck() {
+    return versionCheck;
   }
 
   public ClockCheck getClockCheck() {
