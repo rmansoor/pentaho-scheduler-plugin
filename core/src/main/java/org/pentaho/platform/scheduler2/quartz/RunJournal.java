@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /**
@@ -82,6 +83,7 @@ public class RunJournal implements JobListener {
   private final String instanceId;
   private final LongSupplier clock;
   private volatile boolean tableChecked;
+  private volatile Consumer<Run> onInterrupted;
 
   public RunJournal( SkippedRuns.Connections connections, String prefix, String schedName, String instanceId,
                      LongSupplier clock ) {
@@ -171,20 +173,58 @@ public class RunJournal implements JobListener {
    */
   public int markInterrupted( long checkinIntervalMs ) throws SQLException {
     long deadBefore = clock.getAsLong() - checkinIntervalMs - 7_500;
-    try ( Connection c = open();
-          PreparedStatement s = c.prepareStatement( "UPDATE " + table() + " SET STATE = '" + INTERRUPTED + "' WHERE"
-            + " SCHED_NAME = ? AND STATE = '" + RUNNING + "' AND STARTED < ? AND NOT EXISTS (SELECT 1 FROM " + prefix
-            + "SCHEDULER_STATE s WHERE s.SCHED_NAME = " + table() + ".SCHED_NAME AND s.INSTANCE_NAME = " + table()
-            + ".INSTANCE_NAME AND s.LAST_CHECKIN_TIME >= ?)" ) ) {
-      s.setString( 1, schedName );
-      s.setLong( 2, deadBefore );
-      s.setLong( 3, deadBefore );
-      int n = s.executeUpdate();
-      if ( n > 0 ) {
-        logger.warn( n + " scheduled run(s) were interrupted: their server stopped" );
+    String deadServer = " AND NOT EXISTS (SELECT 1 FROM " + prefix + "SCHEDULER_STATE s WHERE s.SCHED_NAME = "
+      + table() + ".SCHED_NAME AND s.INSTANCE_NAME = " + table() + ".INSTANCE_NAME AND s.LAST_CHECKIN_TIME >= ?)";
+    List<Run> candidates = new ArrayList<>();
+    try ( Connection c = open() ) {
+      try ( PreparedStatement s = c.prepareStatement( "SELECT DUE_TIME, STARTED, ENDED, STATE, INSTANCE_NAME,"
+        + " INTERRUPTED_ON, JOB_NAME, JOB_GROUP FROM " + table() + " WHERE SCHED_NAME = ? AND STATE = '" + RUNNING
+        + "' AND STARTED < ?" + deadServer ) ) {
+        s.setString( 1, schedName );
+        s.setLong( 2, deadBefore );
+        s.setLong( 3, deadBefore );
+        try ( ResultSet r = s.executeQuery() ) {
+          while ( r.next() ) {
+            candidates.add( run( new JobKey( r.getString( 7 ), r.getString( 8 ) ), r ) );
+          }
+        }
       }
-      return n;
+      // one row at a time, still RUNNING: when several servers look at once, exactly one moves each run
+      List<Run> marked = new ArrayList<>();
+      for ( Run run : candidates ) {
+        try ( PreparedStatement s = c.prepareStatement( "UPDATE " + table() + " SET STATE = '" + INTERRUPTED + "' WHERE"
+          + " SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND DUE_TIME = ? AND STATE = '" + RUNNING + "'"
+          + deadServer ) ) {
+          s.setString( 1, schedName );
+          s.setString( 2, run.job.getName() );
+          s.setString( 3, run.job.getGroup() );
+          s.setLong( 4, run.due.getTime() );
+          s.setLong( 5, deadBefore );
+          if ( s.executeUpdate() > 0 ) {
+            marked.add( new Run( run.job, run.due, run.started, run.ended, INTERRUPTED, run.server, run.interruptedOn ) );
+          }
+        }
+      }
+      if ( !marked.isEmpty() ) {
+        logger.warn( marked.size() + " scheduled run(s) were interrupted: their server stopped" );
+      }
+      Consumer<Run> listener = onInterrupted;
+      if ( listener != null ) {
+        for ( Run run : marked ) {
+          try {
+            listener.accept( run );
+          } catch ( RuntimeException e ) {
+            logger.warn( "Couldn't report the interrupted run of " + run.job + ": " + e.getMessage(), e );
+          }
+        }
+      }
+      return marked.size();
     }
+  }
+
+  /** Called once, on the one server that marked it, for each run {@link #markInterrupted} marks. */
+  public void setOnInterrupted( Consumer<Run> onInterrupted ) {
+    this.onInterrupted = onInterrupted;
   }
 
   /** A schedule's runs, newest due time first. */
