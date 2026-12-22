@@ -239,6 +239,48 @@ public class JobDataFormatTest {
     }
   }
 
+  private static void refusedForSize( Object value ) throws Exception {
+    byte[] old = serialize( value );
+    try {
+      JobDataFormat.read( old );
+      fail( "read data over the limits" );
+    } catch ( IOException expected ) {
+      assertTrue( expected.getMessage(), expected.getMessage().contains( "size limits" ) );
+    }
+  }
+
+  @Test
+  public void theEarlierFormatIsReadOnlyWithinTheLimits() throws Exception {
+    // depth
+    List<Object> deep = new ArrayList<>();
+    List<Object> at = deep;
+    for ( int i = 0; i < AllowedTypes.MAX_DEPTH + 5; i++ ) {
+      List<Object> next = new ArrayList<>();
+      at.add( next );
+      at = next;
+    }
+    refusedForSize( deep );
+    List<Object> shallow = new ArrayList<>();
+    at = shallow;
+    for ( int i = 0; i < AllowedTypes.MAX_DEPTH - 5; i++ ) {
+      List<Object> next = new ArrayList<>();
+      at.add( next );
+      at = next;
+    }
+    assertTrue( SameValue.same( shallow, JobDataFormat.read( serialize( shallow ) ) ) );
+    // references
+    ArrayList<Object> many = new ArrayList<>();
+    for ( int i = 0; i <= AllowedTypes.MAX_REFERENCES; i++ ) {
+      many.add( new Date( i ) );
+    }
+    refusedForSize( many );
+    // array length
+    refusedForSize( new String[ (int) AllowedTypes.MAX_ARRAY + 1 ] );
+    // bytes
+    String big = "x".repeat( 1_500_000 );
+    refusedForSize( new ArrayList<>( List.of( big, big + "y", big + "z", new Date( 0 ) ) ) );
+  }
+
   @Test
   public void theJsonNamesNoOtherClass() throws Exception {
     String[] forged = {

@@ -96,6 +96,32 @@ Measured on PostgreSQL 16 with three servers of 10 threads each:
 - **Scheduled pipelines handed to Tray workers.** The same due time can't start a second Tray run, even when it runs again on another server. The failure email goes to the schedule's recipients whichever server records the end.
 - **SSO users.** A schedule runs as its owner on any server, also when the owner signed in on another server a minute ago.
 
+## Studio background runs: the run queue
+
+Studio analyses, reports and dashboards run in the background through a run queue in the schedule database (CWBA-612). Classic reports and transformations don't use it, and pipelines go to Tray as before. The queue works on one server or several:
+
+- **Where a run runs.** The server whose scheduler fires the run doesn't run it. It puts the run in the queue, and the least busy server takes it, counting the runs each server has going against its slots. Every server's dispatcher looks at the queue every 2 seconds, and at once when a run is queued or ends on that server.
+- **Per person.** One person has at most `scheduler.per-person-background-runs` runs going at a time **across all servers** (default 2). Their other runs wait in the queue; other people's runs go ahead of them.
+- **Per server.** A server runs at most `scheduler.queue.runs-per-server` queued runs at once (default 4). These run on the queue's own threads, not on Quartz's.
+- **Order.** First in, first out by due time. No priorities.
+- **One at a time per schedule.** A schedule's next due time waits in the queue while its previous run is still going.
+- **A server that stops.** Its queued runs in progress go back in the queue after 30 seconds without a heartbeat, and run again on another server, unless the run had already finished. The history shows where it was cut off. After 3 cut-offs, the run counts as failed.
+- **Paused or held servers** (cluster pause, clock or version hold, `helix.scheduler.runSchedules=false`) take no runs from the queue, and the others don't count them as free.
+- **The person who owns the schedule.** A queued run runs as the schedule's owner, as every run does. If the owner was deleted or lost the right to run it, the run fails as it would have without the queue.
+- **Deleting a schedule** drops its runs that are still waiting.
+- **What people see.** A waiting run shows in the schedule's history as *Queued*, with why: "you already have N runs going" (`owner:N`) or "waiting for a free server".
+
+Both settings go in `pentaho-solutions/system/pentaho.xml`:
+
+```xml
+<scheduler.per-person-background-runs>2</scheduler.per-person-background-runs>
+<scheduler.queue.runs-per-server>4</scheduler.queue.runs-per-server>
+```
+
+The queue keeps its rows in `<prefix>HELIX_RUN_QUEUE` and the servers' heartbeats in `<prefix>HELIX_RUN_SERVERS`. The scheduler creates both tables when they are missing. Finished rows are deleted after 7 days. A waiting row holds the run's own data (the schedule's job and trigger data, in the JSON format of `schedule-data-json.md`), and that data is removed when the run ends.
+
+If the queue can't be used (for example, the database account can't create its tables), each server limits Studio runs per person on its own, as before, and the log says so.
+
 ## Setting it up
 
 ### New installation

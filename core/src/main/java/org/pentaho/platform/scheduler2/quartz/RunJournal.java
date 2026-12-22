@@ -87,6 +87,7 @@ public class RunJournal implements JobListener {
   private final LongSupplier clock;
   private volatile boolean tableChecked;
   private volatile Consumer<Run> onInterrupted;
+  private volatile String queueTable;
 
   public RunJournal( SkippedRuns.Connections connections, String prefix, String schedName, String instanceId,
                      LongSupplier clock ) {
@@ -136,6 +137,10 @@ public class RunJournal implements JobListener {
     try ( Connection c = open() ) {
       Run before = context.isRecovering() ? find( c, job, due ) : null;
       String cutOffOn = before != null && !instanceId.equals( before.server ) ? before.server : null;
+      Object queuedCutOff = context.get( RunQueue.INTERRUPTED_ON );
+      if ( queuedCutOff != null ) {
+        cutOffOn = String.valueOf( queuedCutOff ); // CWBA-612: the queue ran it again after its server stopped
+      }
       if ( context.isRecovering() ) {
         logger.warn( "Running " + job + " (due " + new Date( due ) + ") again: it was cut off"
           + ( cutOffOn == null ? "" : " on " + cutOffOn ) );
@@ -179,6 +184,13 @@ public class RunJournal implements JobListener {
     long deadBefore = clock.getAsLong() - checkinIntervalMs - 7_500;
     String deadServer = " AND NOT EXISTS (SELECT 1 FROM " + prefix + "SCHEDULER_STATE s WHERE s.SCHED_NAME = "
       + table() + ".SCHED_NAME AND s.INSTANCE_NAME = " + table() + ".INSTANCE_NAME AND s.LAST_CHECKIN_TIME >= ?)";
+    String queue = queueTable;
+    if ( queue != null ) {
+      // CWBA-612: the run queue gives a queued run back itself, and it runs again
+      deadServer += " AND NOT EXISTS (SELECT 1 FROM " + queue + " q WHERE q.SCHED_NAME = " + table() + ".SCHED_NAME"
+        + " AND q.JOB_NAME = " + table() + ".JOB_NAME AND q.JOB_GROUP = " + table() + ".JOB_GROUP AND q.DUE_TIME = "
+        + table() + ".DUE_TIME)";
+    }
     List<Run> candidates = new ArrayList<>();
     try ( Connection c = open() ) {
       try ( PreparedStatement s = c.prepareStatement( "SELECT DUE_TIME, STARTED, ENDED, STATE, INSTANCE_NAME,"
@@ -224,6 +236,11 @@ public class RunJournal implements JobListener {
       }
       return marked.size();
     }
+  }
+
+  /** The run queue's table (CWBA-612): runs it holds are its own to give back, not this journal's to mark. */
+  public void setQueueTable( String queueTable ) {
+    this.queueTable = queueTable;
   }
 
   /** Called once, on the one server that marked it, for each run {@link #markInterrupted} marks. */

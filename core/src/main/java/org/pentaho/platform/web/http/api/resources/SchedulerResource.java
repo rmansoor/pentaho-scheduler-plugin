@@ -1910,13 +1910,53 @@ public class SchedulerResource implements ISchedulerResource {
     }
     SharedStoreStatus status = sharedStoreStatus();
     try {
-      Object body = status == null ? Map.of( "events", List.of() )
-        : status.events( new JobKey( job.getJobId(), job.getUserName() ), limit );
-      return buildStatusResponse( Status.OK, body );
+      JobKey key = new JobKey( job.getJobId(), job.getUserName() );
+      Map<String, Object> body = status == null ? Map.of( "events", List.of() ) : status.events( key, limit );
+      return buildStatusResponse( Status.OK, withQueuedRuns( body, key ) );
     } catch ( Exception e ) {
       logger.error( "Couldn't read the skipped runs of " + jobId + ": " + e.getMessage(), e );
       return buildStatusResponse( Status.INTERNAL_SERVER_ERROR );
     }
+  }
+
+  /**
+   * CWBA-612: a schedule's runs waiting in the run queue, as {@code {at, kind:"QUEUED", server, detail}}: detail is
+   * {@code owner:<n>} when the owner already has n runs going, {@code server} when it waits for a free server. They
+   * replace the journal's line for the same due time.
+   */
+  @SuppressWarnings( "unchecked" )
+  static Map<String, Object> withQueuedRuns( Map<String, Object> body, JobKey key ) throws java.sql.SQLException {
+    org.pentaho.platform.scheduler2.quartz.RunQueue queue = org.pentaho.platform.scheduler2.quartz.RunQueue.active();
+    if ( queue == null ) {
+      return body;
+    }
+    List<org.pentaho.platform.scheduler2.quartz.RunQueue.Waiting> waiting = queue.waiting( key );
+    if ( waiting.isEmpty() ) {
+      return body;
+    }
+    java.util.Set<Long> dues = new java.util.HashSet<>();
+    List<Map<String, Object>> events = new java.util.ArrayList<>();
+    for ( org.pentaho.platform.scheduler2.quartz.RunQueue.Waiting w : waiting ) {
+      dues.add( w.due );
+      Map<String, Object> e = new java.util.LinkedHashMap<>();
+      e.put( "at", w.due );
+      e.put( "kind", "QUEUED" );
+      e.put( "server", w.interruptedOn );
+      e.put( "detail", w.reason == null ? "server" : w.reason );
+      events.add( e );
+    }
+    Object old = body.get( "events" );
+    if ( old instanceof List ) {
+      for ( Object o : (List<Object>) old ) {
+        if ( !( o instanceof Map ) || !dues.contains( ( (Map<String, Object>) o ).get( "at" ) ) ) {
+          events.add( (Map<String, Object>) o );
+        }
+      }
+    }
+    events.sort( ( a, b ) -> Long.compare( ( (Number) b.get( "at" ) ).longValue(), ( (Number) a.get( "at" ) ).longValue() ) );
+    Map<String, Object> out = new java.util.LinkedHashMap<>( body );
+    out.put( "events", events );
+    return out;
   }
 
   /**
