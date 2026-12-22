@@ -596,27 +596,6 @@ public class QuartzScheduler implements IScheduler {
    * @throws org.quartz.SchedulerException if there is an error accessing the scheduler
    */
   protected void saveExecutionDate( JobKey jobKey, Date executionTime ) throws org.quartz.SchedulerException {
-    normalizeTriggerTimingState( jobKey, executionTime );
-  }
-
-  /**
-   * Rebuilds a job's trigger with a normalized start time and optionally updates the last execution timestamp
-   * in the job data map. This is necessary because Quartz's {@code CalendarIntervalTrigger} uses
-   * {@code MISFIRE_INSTRUCTION_FIRE_ONCE_NOW} by default, which causes the trigger to fire immediately
-   * whenever Quartz detects that {@code nextFireTime} is in the past. That happens after a paused schedule
-   * is resumed, or after the scheduler persists job data via delete-and-reschedule. Without rebuilding the
-   * trigger with a future start time, these operations would produce an unintended immediate execution.
-   *
-   * <p>The method deletes the existing job and reschedules it with a rebuilt {@link JobDetail} (carrying the
-   * potentially updated job data map) and a rebuilt trigger whose start time has been advanced to the next
-   * future fire time. The original trigger state (e.g. PAUSED) is restored after rescheduling.</p>
-   *
-   * @param jobKey the key identifying the job to normalize
-   * @param executionTime if non-null, the actual execution timestamp to store as the Last Run value;
-   *                      if null, the job data map is carried over without modification
-   * @throws org.quartz.SchedulerException if there is an error accessing the scheduler
-   */
-  private void normalizeTriggerTimingState( JobKey jobKey, Date executionTime ) throws org.quartz.SchedulerException {
     jobDetailLock.writeLock().lock();
     try {
       JobDetail oldJobDetail = getJobDetail( jobKey );
@@ -624,25 +603,53 @@ public class QuartzScheduler implements IScheduler {
         return;
       }
 
+      JobDataMap jobDataMap = new JobDataMap( oldJobDetail.getJobDataMap() );
+      Object oldValue = jobDataMap.get( RESERVEDMAPKEY_LAST_EXECUTION_TIME );
+      // If the new execution time is before the currently stored execution time,
+      // do not update to ensure Last Run reflects the most recent execution
+      if ( oldValue instanceof Date && executionTime.before( (Date) oldValue ) ) {
+        return;
+      }
+      jobDataMap.put( RESERVEDMAPKEY_LAST_EXECUTION_TIME, executionTime );
+
+      // CWBA-602: replace the job's data in place; its trigger isn't touched, so nothing can fire early and no
+      // normalization is needed. Deleting and re-creating the job (as before) could bring back a schedule that
+      // another server removed or edited in between, and the schedule then ran twice.
+      Scheduler scheduler = getQuartzScheduler();
+      scheduler.addJob( recreateJobDetail( oldJobDetail, jobKey, jobDataMap ), true, true );
+
+      // The store adds the job if it was removed after it was read above; a schedule without a trigger never
+      // runs, so such a copy is removed again rather than left behind.
+      if ( !oldJobDetail.isDurable() && scheduler.getTriggersOfJob( jobKey ).isEmpty() ) {
+        scheduler.deleteJob( jobKey );
+      }
+    } finally {
+      jobDetailLock.writeLock().unlock();
+    }
+  }
+
+  /**
+   * Rebuilds a job's trigger with a normalized start time. This is necessary because Quartz's
+   * {@code CalendarIntervalTrigger} uses {@code MISFIRE_INSTRUCTION_FIRE_ONCE_NOW} by default, which causes the
+   * trigger to fire immediately whenever Quartz detects that {@code nextFireTime} is in the past, as it is after a
+   * paused schedule is resumed. Without rebuilding the trigger with a future start time, resuming would produce an
+   * unintended immediate execution.
+   *
+   * <p>Only the trigger is replaced ({@link Scheduler#rescheduleJob}); the job and its data stay as they are, and a
+   * schedule removed meanwhile (for example by another server) is not brought back (CWBA-602). The original trigger
+   * state (e.g. PAUSED) is restored after rescheduling.</p>
+   *
+   * @param jobKey the key identifying the job to normalize
+   * @throws org.quartz.SchedulerException if there is an error accessing the scheduler
+   */
+  private void normalizeTriggerStartTime( JobKey jobKey ) throws org.quartz.SchedulerException {
+    jobDetailLock.writeLock().lock();
+    try {
       Trigger oldTrigger = getSingleJobTrigger( jobKey );
       if ( oldTrigger == null ) {
         return;
       }
 
-      JobDataMap jobDataMap = new JobDataMap( oldJobDetail.getJobDataMap() );
-      if ( executionTime != null ) {
-        Object oldValue = jobDataMap.get( RESERVEDMAPKEY_LAST_EXECUTION_TIME );
-
-        // If the new execution time is before the currently stored execution time,
-        // do not update to ensure Last Run reflects the most recent execution
-        if ( oldValue instanceof Date && executionTime.before( (Date) oldValue ) ) {
-          return;
-        }
-
-        jobDataMap.put( RESERVEDMAPKEY_LAST_EXECUTION_TIME, executionTime );
-      }
-
-      JobDetail newJobDetail = recreateJobDetail( oldJobDetail, jobKey, jobDataMap );
       Trigger newTrigger = recreateTriggerWithNewStartTime( oldTrigger );
       if ( newTrigger == null ) {
         // The trigger has no future fire time (e.g. run-once or end-dated schedule whose lifecycle
@@ -653,13 +660,9 @@ public class QuartzScheduler implements IScheduler {
 
       Scheduler scheduler = getQuartzScheduler();
       Trigger.TriggerState oldTriggerState = scheduler.getTriggerState( oldTrigger.getKey() );
-
-      // Delete and reschedule the job to persist both the updated trigger timing state
-      // and any optional job data changes while preserving the original trigger state.
-      scheduler.deleteJob( jobKey );
-      scheduler.scheduleJob( newJobDetail, newTrigger );
-
-      restoreTriggerState( scheduler, oldTriggerState, newTrigger );
+      if ( scheduler.rescheduleJob( oldTrigger.getKey(), newTrigger ) != null ) {
+        restoreTriggerState( scheduler, oldTriggerState, newTrigger );
+      }
     } finally {
       jobDetailLock.writeLock().unlock();
     }
@@ -1173,7 +1176,7 @@ public class QuartzScheduler implements IScheduler {
     try {
       Scheduler scheduler = getQuartzScheduler();
       JobKey jobKey = new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() );
-      normalizeTriggerTimingState( jobKey, null );
+      normalizeTriggerStartTime( jobKey );
       scheduler.resumeJob( jobKey );
     } catch ( org.quartz.SchedulerException e ) {
       throw new SchedulerException( Messages.getString(
