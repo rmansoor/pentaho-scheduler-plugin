@@ -75,6 +75,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
   /** CWBA-691: skips a due time while the schedule's previous run is going, and records skipped due times. */
   private NoOverlapListener noOverlap;
   private ClusterPause clusterPause;
+  private RunJournal runJournal;
   private DataSource quartzDs;
   private Properties quartzPropsUsed;
 
@@ -228,6 +229,14 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
             instanceIdOf( scheduler ), () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
           try {
             scheduler.getQuartzScheduler().getListenerManager().addTriggerListener( noOverlap );
+          // CWBA-606: which server ran each run; cut-off runs run again elsewhere unless they had finished
+          runJournal = new RunJournal( quartzDs::getConnection,
+            quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),
+            quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim(),
+            instanceIdOf( scheduler ), () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
+          scheduler.getQuartzScheduler().getListenerManager().addJobListener( runJournal );
+          noOverlap.setRunJournal( runJournal );
+          scheduler.requestRecoveryForAll();
           } catch ( org.quartz.SchedulerException e ) {
             throw new org.pentaho.platform.api.scheduler2.SchedulerException( e );
           }
@@ -244,7 +253,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
           scheduler.setClusterPause( clusterPause );
           versionCheck = VersionCheck.forStore( quartzDs, quartzPropsUsed, () -> instanceIdOf( scheduler ) );
           scheduler.setSharedStoreStatus( new SharedStoreStatus( instanceIdOf( scheduler ), clockCheck, versionCheck,
-            noOverlap.skippedRuns(), clusterPause, gate, () -> {
+            noOverlap.skippedRuns(), runJournal, clusterPause, gate, () -> {
               try {
                 return runsOf( scheduler ).isPickingUp();
               } catch ( Exception e ) {
@@ -395,6 +404,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
         clusterPause.check();
         clockCheck.check( clockRuns );
         versionCheck.check( versionRuns );
+        markInterrupted();
       } catch ( RuntimeException e ) {
         // a failure must not end the timer: the next round tries again
         getLogger().error( "Scheduler check failed: " + e.getMessage(), e );
@@ -405,6 +415,23 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
   /** With a shared store, the skipped due times of each schedule; {@code null} otherwise. */
   public SkippedRuns getSkippedRuns() {
     return noOverlap == null ? null : noOverlap.skippedRuns();
+  }
+
+  private long lastInterruptedSweep;
+
+  /** Once a minute: runs left RUNNING on servers that stopped are marked INTERRUPTED (CWBA-606). */
+  private void markInterrupted() {
+    long now = System.currentTimeMillis();
+    if ( now - lastInterruptedSweep < 60_000 ) {
+      return;
+    }
+    lastInterruptedSweep = now;
+    try {
+      runJournal.markInterrupted( Long.parseLong( quartzPropsUsed.getProperty( SharedStoreChecks.CHECKIN_INTERVAL,
+        "7500" ).trim() ) );
+    } catch ( java.sql.SQLException e ) {
+      getLogger().warn( "Couldn't mark interrupted runs: " + e.getMessage() );
+    }
   }
 
   public VersionCheck getVersionCheck() {

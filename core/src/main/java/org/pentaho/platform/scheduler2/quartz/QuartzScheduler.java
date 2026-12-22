@@ -418,7 +418,56 @@ public class QuartzScheduler implements IScheduler {
     return JobBuilder.newJob( BlockingQuartzJob.class )
      .withIdentity( jobId.toString(), jobId.getUserName() )
      .setJobData( new JobDataMap( jobParams ) )
+     .requestRecovery( isSharedStore() )
      .build();
+  }
+
+  /** Whether several servers share this scheduler's store (Quartz clustering). */
+  boolean isSharedStore() {
+    try {
+      return getQuartzScheduler().getMetaData().isJobStoreClustered();
+    } catch ( Exception e ) {
+      return false;
+    }
+  }
+
+  /**
+   * CWBA-606 (decided 2026-12-22): with a shared store, a run cut off by a dying server runs again on another one.
+   * Schedules made before that don't ask Quartz for it yet; this sets it on each of them, in place.
+   *
+   * @return how many schedules were changed
+   */
+  public int requestRecoveryForAll() throws SchedulerException {
+    int changed = 0;
+    try {
+      Scheduler scheduler = getQuartzScheduler();
+      for ( String group : scheduler.getJobGroupNames() ) {
+        for ( JobKey key : scheduler.getJobKeys( GroupMatcher.jobGroupEquals( group ) ) ) {
+          jobDetailLock.writeLock().lock();
+          try {
+            JobDetail old = scheduler.getJobDetail( key );
+            if ( old == null || old.requestsRecovery() ) {
+              continue;
+            }
+            JobBuilder b = JobBuilder.newJob( old.getJobClass() ).withIdentity( key ).usingJobData( old.getJobDataMap() )
+              .storeDurably( old.isDurable() ).requestRecovery( true );
+            if ( old.getDescription() != null ) {
+              b.withDescription( old.getDescription() );
+            }
+            scheduler.addJob( b.build(), true, true );
+            changed++;
+          } finally {
+            jobDetailLock.writeLock().unlock();
+          }
+        }
+      }
+    } catch ( org.quartz.SchedulerException e ) {
+      throw new SchedulerException( e );
+    }
+    if ( changed > 0 ) {
+      logger.info( changed + " schedule(s) now run again on another server when theirs stops mid-run" );
+    }
+    return changed;
   }
 
   private Calendar createQuartzCalendar( ComplexJobTrigger complexJobTrigger ) {
