@@ -45,6 +45,7 @@ import org.pentaho.platform.engine.security.SecurityHelper;
 import org.pentaho.platform.scheduler2.blockout.BlockoutAction;
 import org.pentaho.platform.scheduler2.quartz.ClusterPause;
 import org.pentaho.platform.scheduler2.quartz.QuartzScheduler;
+import org.pentaho.platform.scheduler2.quartz.ScheduleGoneException;
 import org.pentaho.platform.security.policy.rolebased.actions.AdministerSecurityAction;
 import org.pentaho.platform.security.policy.rolebased.actions.SchedulerAction;
 import org.pentaho.platform.security.policy.rolebased.actions.SchedulerExecuteAction;
@@ -315,6 +316,21 @@ public class SchedulerService implements ISchedulerServicePlugin {
     if ( job != null ) {
       addJobScheduleParam( scheduleRequest, getJobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, job
         .getUserName() ) );
+    } else if ( getScheduler() instanceof QuartzScheduler ) {
+      // CWBA-701: removed, or replaced by an edit on this or another server
+      throw new ScheduleGoneException( scheduleRequest.getJobId() );
+    }
+
+    if ( getScheduler() instanceof QuartzScheduler ) {
+      // CWBA-701: in place when the name and owner stay, and one edit at a time across all servers
+      try {
+        return ( (QuartzScheduler) getScheduler() ).replacing( scheduleRequest.getJobId(),
+          () -> createJob( scheduleRequest ) );
+      } catch ( IllegalAccessException | IOException | SchedulerException | RuntimeException e ) {
+        throw e;
+      } catch ( Exception e ) {
+        throw new SchedulerException( e );
+      }
     }
 
     Job newJob = createJob( scheduleRequest );

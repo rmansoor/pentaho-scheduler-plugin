@@ -256,6 +256,10 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
           clusterPause.check();
           noOverlap.setClusterPause( clusterPause );
           scheduler.setClusterPause( clusterPause );
+          // CWBA-701: one schedule edit at a time across all servers sharing the store
+          scheduler.setEditLock( new ScheduleEditLock( quartzDs::getConnection,
+            quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),
+            quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim() ) );
           versionCheck = VersionCheck.forStore( quartzDs, quartzPropsUsed, () -> instanceIdOf( scheduler ) );
           scheduler.setSharedStoreStatus( new SharedStoreStatus( instanceIdOf( scheduler ), clockCheck, versionCheck,
             noOverlap.skippedRuns(), runJournal, clusterPause, gate, () -> {
