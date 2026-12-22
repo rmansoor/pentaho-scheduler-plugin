@@ -74,6 +74,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -1008,6 +1009,41 @@ public class SchedulerServiceTest {
     verify( schedulerService, times( 1 ) ).isScheduleAllowed();
     verify( schedulerService, times( 2 ) ).isExecuteScheduleAllowed();
     verify( schedulerService.scheduler, times( 1 ) ).getJobs( any( IJobFilter.class ) );
+  }
+
+  @Test
+  public void anAdministratorsScopedTokenListsOnlyTheirOwnSchedules() throws Exception {
+    IPentahoSession mockPentahoSession = mock( IPentahoSession.class );
+    doReturn( mockPentahoSession ).when( schedulerService ).getSession();
+    doReturn( "admin" ).when( mockPentahoSession ).getName();
+    doReturn( true ).when( schedulerService ).canAdminister();
+    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    IJob mine = mock( IJob.class );
+    doReturn( "admin" ).when( mine ).getUserName();
+    IJob theirs = mock( IJob.class );
+    doReturn( "suzy" ).when( theirs ).getUserName();
+    doAnswer( call -> {
+      IJobFilter filter = call.getArgument( 0 );
+      List<IJob> out = new ArrayList<>();
+      for ( IJob j : List.of( mine, theirs ) ) {
+        if ( filter.accept( j ) ) {
+          out.add( j );
+        }
+      }
+      return out;
+    } ).when( schedulerService.scheduler ).getJobs( any( IJobFilter.class ) );
+
+    assertEquals( List.of( mine, theirs ), schedulerService.getJobs() );
+
+    org.springframework.security.authentication.UsernamePasswordAuthenticationToken scoped =
+      org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated( "admin", null, List.of() );
+    scoped.setDetails( java.util.Map.of( "helix.sso.token", "t1", "helix.sso.scopes", List.of( "scheduler:run-now" ) ) );
+    org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication( scoped );
+    try {
+      assertEquals( List.of( mine ), schedulerService.getJobs() );
+    } finally {
+      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
   }
 
   @Test

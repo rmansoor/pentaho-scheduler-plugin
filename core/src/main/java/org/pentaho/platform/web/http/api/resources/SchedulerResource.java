@@ -34,6 +34,16 @@ import org.pentaho.platform.scheduler2.quartz.SharedStoreStatus;
 import org.pentaho.platform.security.policy.rolebased.actions.AdministerSecurityAction;
 import org.quartz.JobKey;
 import jakarta.ws.rs.PathParam;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.core.Context;
+import org.pentaho.platform.api.engine.IPentahoSession;
+import org.pentaho.platform.web.http.api.resources.services.RunNow;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import java.util.Collection;
+import java.util.ArrayList;
 import java.util.Map;
 import org.pentaho.platform.api.repository2.unified.UnifiedRepositoryException;
 import org.pentaho.platform.api.repository2.unified.webservices.RepositoryFileDto;
@@ -66,7 +76,6 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.Response.Status;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 
 import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
@@ -339,6 +348,91 @@ public class SchedulerResource implements ISchedulerResource {
       throw new RuntimeException( e );
     }
   }
+
+  /**
+   * Runs a schedule now, for a caller outside the server such as an external scheduler signed in with an access
+   * token (CWBA-614). The body is {@code {"jobId": "..."}}; an optional {@code Idempotency-Key} header (1 to 200
+   * visible ASCII characters) makes a retry within a day answer as the first request did, without running the
+   * schedule again.
+   *
+   * <p>Answers {@code {"jobId", "result": "STARTED" | "ALREADY_STARTED", "at"}}. 401 when nobody is signed in; 403 for
+   * a token whose scopes don't include {@value RunNow#SCOPE}; 404 when the schedule isn't there or the caller is
+   * neither its owner nor allowed to administer security; 409 when the key was used for another schedule; 429 (with
+   * Retry-After) past {@value RunNow#RATE_SETTING} requests a minute. Every request is audited.</p>
+   */
+  @POST
+  @Path( "/jobs/run-now" )
+  @Produces( APPLICATION_JSON )
+  @Consumes( APPLICATION_JSON )
+  @Facet( name = "Unsupported" )
+  public Response runNow( JobRequest jobRequest, @HeaderParam( "Idempotency-Key" ) String idempotencyKey,
+                          @Context HttpServletRequest request ) {
+    String jobId = jobRequest == null ? null : jobRequest.getJobId();
+    RunNow.Outcome out = schedulerService.runNow( caller( request ), jobId, idempotencyKey );
+    Response.ResponseBuilder answer = Response.status( out.result.status ).type( APPLICATION_JSON );
+    if ( out.result == RunNow.Result.STARTED || out.result == RunNow.Result.ALREADY_STARTED ) {
+      Map<String, Object> body = new LinkedHashMap<>();
+      body.put( "jobId", jobId );
+      body.put( "result", out.result.name() );
+      body.put( "at", out.at );
+      try {
+        answer.entity( new ObjectMapper().writeValueAsString( body ) );
+      } catch ( JsonProcessingException e ) {
+        return buildStatusResponse( INTERNAL_SERVER_ERROR );
+      }
+    } else if ( out.result == RunNow.Result.TOO_MANY ) {
+      answer.header( "Retry-After", out.retryAfter );
+    }
+    return answer.build();
+  }
+
+  /** The signed-in caller of this request, as {@link RunNow} needs it. */
+  protected RunNow.Caller caller( HttpServletRequest request ) {
+    Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+    boolean signedIn = auth != null && auth.isAuthenticated() && !( auth instanceof AnonymousAuthenticationToken );
+    IPentahoSession session = PentahoSessionHolder.getSession();
+    String name = signedIn && session != null && session.isAuthenticated() ? session.getName() : null;
+    Object details = auth == null ? null : auth.getDetails();
+    Map<?, ?> marks = details instanceof Map<?, ?> m ? m : Map.of();
+    Object token = marks.get( TOKEN_DETAIL );
+    Object scopes = marks.get( SCOPES_DETAIL );
+    return new RunNow.Caller() {
+      @Override
+      public String name() {
+        return name;
+      }
+
+      @Override
+      public boolean administers() {
+        return name != null && schedulerService.administersSecurity();
+      }
+
+      @Override
+      public String tokenId() {
+        return token == null ? null : token.toString();
+      }
+
+      @Override
+      public Collection<String> scopes() {
+        if ( !( scopes instanceof Collection<?> c ) ) {
+          return null;
+        }
+        List<String> out = new ArrayList<>();
+        c.forEach( x -> out.add( String.valueOf( x ) ) );
+        return out;
+      }
+
+      @Override
+      public String client() {
+        return request == null ? null : request.getRemoteAddr();
+      }
+    };
+  }
+
+  /** Set in a sign-in's details by an access-token sign-in: the token's id. */
+  static final String TOKEN_DETAIL = "helix.sso.token";
+  /** Set in a sign-in's details by an access token that carries scopes: the scopes. */
+  static final String SCOPES_DETAIL = "helix.sso.scopes";
 
   /**
    * Get the scheduled job created by the system for deleting generated files.
