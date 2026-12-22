@@ -622,6 +622,34 @@ public class SchedulerServiceTest {
     verify( schedulerService.scheduler, times( 2 ) ).getStatus();
   }
 
+  /** CWBA-604: with a shared store, Pause and Resume apply to every server, and only administrators may use them. */
+  @Test
+  public void testPauseAndStartForAllServers() throws Exception {
+    org.pentaho.platform.scheduler2.quartz.QuartzScheduler quartz =
+      mock( org.pentaho.platform.scheduler2.quartz.QuartzScheduler.class );
+    org.pentaho.platform.scheduler2.quartz.ClusterPause pause =
+      mock( org.pentaho.platform.scheduler2.quartz.ClusterPause.class );
+    doReturn( pause ).when( quartz ).getClusterPause();
+    doReturn( IScheduler.SchedulerStatus.PAUSED ).when( quartz ).getStatus();
+    schedulerService.scheduler = quartz;
+    IPentahoSession session = mock( IPentahoSession.class );
+    doReturn( "admin" ).when( session ).getName();
+    doReturn( session ).when( schedulerService ).getSession();
+
+    doReturn( false ).when( schedulerService.policy ).isAllowed( AdministerSecurityAction.NAME );
+    schedulerService.pause();
+    schedulerService.start();
+    verify( pause, times( 0 ) ).setPaused( anyBoolean(), any() );
+
+    doReturn( true ).when( schedulerService.policy ).isAllowed( AdministerSecurityAction.NAME );
+    assertEquals( "PAUSED", schedulerService.pause() );
+    verify( pause ).setPaused( true, "admin" );
+    schedulerService.start();
+    verify( pause ).setPaused( false, "admin" );
+    verify( quartz, times( 0 ) ).pause();
+    verify( quartz, times( 0 ) ).start();
+  }
+
   @Test
   public void testPauseException() throws SchedulerException {
     doReturn( true ).when( schedulerService.policy ).isAllowed( SchedulerAction.NAME );

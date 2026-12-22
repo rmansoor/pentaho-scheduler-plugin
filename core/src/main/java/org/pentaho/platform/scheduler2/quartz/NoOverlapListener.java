@@ -58,6 +58,7 @@ public class NoOverlapListener extends TriggerListenerSupport {
   private final String instanceId;
   private final SkippedRuns skipped;
   private final LongSupplier clock;
+  private volatile ClusterPause clusterPause;
 
   public NoOverlapListener( SkippedRuns.Connections connections, String prefix, String schedName, String instanceId,
                             LongSupplier clock ) {
@@ -67,6 +68,11 @@ public class NoOverlapListener extends TriggerListenerSupport {
     this.instanceId = instanceId;
     this.skipped = new SkippedRuns( connections, prefix, schedName );
     this.clock = clock;
+  }
+
+  /** CWBA-604: due times missed while paused for all servers are recorded as {@link SkippedRuns#PAUSED}. */
+  public void setClusterPause( ClusterPause clusterPause ) {
+    this.clusterPause = clusterPause;
   }
 
   public SkippedRuns skippedRuns() {
@@ -133,11 +139,23 @@ public class NoOverlapListener extends TriggerListenerSupport {
     if ( missed.isEmpty() ) {
       return;
     }
+    ClusterPause pause = clusterPause;
+    // the state is re-read so a pause set on another server a moment ago counts
+    ClusterPause.State paused = pause == null ? null : pause.check();
+    List<Date> whilePaused = new ArrayList<>();
+    List<Date> otherwise = new ArrayList<>();
+    for ( Date d : missed.size() > MAX_MISSED ? missed.subList( missed.size() - MAX_MISSED, missed.size() ) : missed ) {
+      ( paused != null && paused.wasPausedAt( d.getTime() ) ? whilePaused : otherwise ).add( d );
+    }
     logger.info( "No server ran " + trigger.getJobKey() + " in time: " + missed.size() + " due time(s) missed, from "
-      + missed.get( 0 ) );
+      + missed.get( 0 ) + ( whilePaused.isEmpty() ? "" : " (" + whilePaused.size() + " while paused for all servers)" ) );
     try {
-      skipped.record( trigger.getJobKey(), missed.size() > MAX_MISSED ? missed.subList( missed.size() - MAX_MISSED,
-        missed.size() ) : missed, SkippedRuns.MISSED, instanceId, now );
+      if ( !whilePaused.isEmpty() ) {
+        skipped.record( trigger.getJobKey(), whilePaused, SkippedRuns.PAUSED, instanceId, now );
+      }
+      if ( !otherwise.isEmpty() ) {
+        skipped.record( trigger.getJobKey(), otherwise, SkippedRuns.MISSED, instanceId, now );
+      }
     } catch ( SQLException e ) {
       logger.warn( "Couldn't record the missed runs of " + trigger.getJobKey() + ": " + e.getMessage() );
     }

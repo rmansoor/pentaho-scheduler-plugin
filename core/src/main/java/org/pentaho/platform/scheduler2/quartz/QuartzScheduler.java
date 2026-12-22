@@ -1438,10 +1438,24 @@ public class QuartzScheduler implements IScheduler {
   /**
    * {@inheritDoc}
    */
+  /** CWBA-604: with a shared schedule store, pause and resume apply to every server; {@code null} otherwise. */
+  private volatile ClusterPause clusterPause;
+
+  public ClusterPause getClusterPause() {
+    return clusterPause;
+  }
+
+  public void setClusterPause( ClusterPause clusterPause ) {
+    this.clusterPause = clusterPause;
+  }
+
   public SchedulerStatus getStatus() throws SchedulerException {
     SchedulerStatus schedulerStatus = SchedulerStatus.STOPPED;
     try {
-      if ( getQuartzScheduler().isInStandbyMode() ) {
+      ClusterPause pause = clusterPause;
+      if ( pause != null && pause.isPaused() ) {
+        schedulerStatus = SchedulerStatus.PAUSED;
+      } else if ( getQuartzScheduler().isInStandbyMode() ) {
         schedulerStatus = SchedulerStatus.PAUSED;
       } else if ( getQuartzScheduler().isStarted() ) {
         schedulerStatus = SchedulerStatus.RUNNING;

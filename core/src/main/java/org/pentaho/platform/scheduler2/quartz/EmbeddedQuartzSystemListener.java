@@ -74,6 +74,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
   private PickupGate gate;
   /** CWBA-691: skips a due time while the schedule's previous run is going, and records skipped due times. */
   private NoOverlapListener noOverlap;
+  private ClusterPause clusterPause;
   private DataSource quartzDs;
   private Properties quartzPropsUsed;
 
@@ -232,6 +233,15 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
           }
           gate = new PickupGate( runsOf( scheduler ) );
           gate.beforeStart();
+          // CWBA-604: pause and resume for all servers, kept in the store over restarts
+          clusterPause = new ClusterPause( quartzDs::getConnection,
+            quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),
+            quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim(),
+            () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
+          clusterPause.attach( gate.forReason( ClusterPause.REASON ) );
+          clusterPause.check();
+          noOverlap.setClusterPause( clusterPause );
+          scheduler.setClusterPause( clusterPause );
           versionCheck = VersionCheck.forStore( quartzDs, quartzPropsUsed, () -> instanceIdOf( scheduler ) );
           clockCheck.check( gate.forReason( "clock" ) );
           versionCheck.check( gate.forReason( VersionCheck.REASON ) );
@@ -323,6 +333,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
   }
 
   static final String JOB_STORE_CLASS = "org.quartz.jobStore.class";
+  static final long PAUSE_POLL_MS = 5_000;
 
   /** With a shared store, Quartz's JobStoreTX becomes {@link SharedClockJobStore} (CWBA-690); other classes stay. */
   static void useSharedClockJobStore( Properties quartzProps ) {
@@ -361,8 +372,9 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
     if ( clockCheck == null || gate == null || clockTimer != null ) {
       return;
     }
-    long every = Long.parseLong( String.valueOf( quartzPropsUsed.getProperty( SharedStoreChecks.CHECKIN_INTERVAL,
-      "7500" ) ).trim() );
+    // at most 5 s, so a pause or resume for all servers reaches each within that (CWBA-604)
+    long every = Math.min( PAUSE_POLL_MS, Long.parseLong( String.valueOf( quartzPropsUsed.getProperty(
+      SharedStoreChecks.CHECKIN_INTERVAL, "7500" ) ).trim() ) );
     clockTimer = Executors.newSingleThreadScheduledExecutor( r -> {
       Thread t = new Thread( r, "helix-scheduler-clock-check" );
       t.setDaemon( true );
@@ -371,8 +383,14 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
     ClockCheck.Runs clockRuns = gate.forReason( "clock" );
     ClockCheck.Runs versionRuns = gate.forReason( VersionCheck.REASON );
     clockTimer.scheduleWithFixedDelay( () -> {
-      clockCheck.check( clockRuns );
-      versionCheck.check( versionRuns );
+      try {
+        clusterPause.check();
+        clockCheck.check( clockRuns );
+        versionCheck.check( versionRuns );
+      } catch ( RuntimeException e ) {
+        // a failure must not end the timer: the next round tries again
+        getLogger().error( "Scheduler check failed: " + e.getMessage(), e );
+      }
     }, every, every, TimeUnit.MILLISECONDS );
   }
 

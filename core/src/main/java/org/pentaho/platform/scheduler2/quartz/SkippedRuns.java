@@ -34,6 +34,8 @@ public class SkippedRuns {
   public static final String STILL_RUNNING = "previous run still running";
   /** No server ran it in time: all were down or paused, or too busy (a Quartz misfire). */
   public static final String MISSED = "missed: no server ran it in time";
+  /** The scheduler was paused for all servers (CWBA-604). */
+  public static final String PAUSED = "paused for all servers";
   static final int KEEP_DAYS = 30;
 
   /** One due time that didn't run. */
