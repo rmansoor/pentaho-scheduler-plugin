@@ -32,6 +32,17 @@ curl -u "suzy:$HELIX_TOKEN" -H 'Content-Type: application/json' \
 - For anybody else the schedule isn't there: the answer is the same 404 as for a schedule that doesn't exist.
 - A paused schedule runs, as it does with **Run now** on the Schedules page.
 - A token that carries scopes must include `scheduler:run-now`. A token without scopes may do what its user may.
+
+## A token for an external scheduler
+
+On the console's **Access tokens** page, choose **Run schedules from another scheduler** when making the token (or send
+`"scopes": ["scheduler:run-now"]` to `POST /pentaho/plugin/helix-sso/api/tokens`). Such a token may only:
+
+- run a schedule now: `POST /api/scheduler/jobs/run-now`;
+- list its user's own schedules: `GET /api/scheduler/getJobs` (or the older `GET /api/scheduler/jobs`). Even an
+  administrator's token lists only the administrator's own schedules.
+
+Any other request made with it is refused with 403.
 - Without a sign-in the request is refused.
 
 ## Answers

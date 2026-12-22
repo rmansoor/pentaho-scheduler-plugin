@@ -795,14 +795,24 @@ public class SchedulerService implements ISchedulerServicePlugin {
     final String principalName = session.getName();
     final boolean canAdminister = canAdminister();
     final boolean canExecuteSchedule = isExecuteScheduleAllowed();
+    // a token made for an external scheduler (CWBA-614) lists its user's own schedules only
+    final boolean scoped = signedInWithScopedToken();
 
     return getScheduler().getJobs( job -> {
-      if ( canAdminister || canExecuteSchedule ) {
+      if ( !scoped && ( canAdminister || canExecuteSchedule ) ) {
         return !IBlockoutManager.BLOCK_OUT_JOB_NAME.equals( job.getJobName() );
       }
 
       return principalName.equals( job.getUserName() );
     } );
+  }
+
+  /** True when this request signed in with an access token that carries scopes (helix-sso, CWBA-614). */
+  protected boolean signedInWithScopedToken() {
+    org.springframework.security.core.Authentication auth =
+      org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+    return auth != null && auth.getDetails() instanceof Map<?, ?> details
+      && details.get( "helix.sso.scopes" ) instanceof java.util.Collection<?> scopes && !scopes.isEmpty();
   }
 
   /** With a shared schedule store, its pause for all servers; {@code null} otherwise. */
