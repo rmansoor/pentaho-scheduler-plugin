@@ -69,6 +69,8 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
   /** CWBA-690: with a shared schedule store, compares this server's clock with the database's. */
   private ClockCheck clockCheck;
   private ScheduledExecutorService clockTimer;
+  /** CWBA-698: sends failure mail for interrupted runs, away from the checks. */
+  private ScheduledExecutorService mailTimer;
   /** CWBA-601: servers sharing a schedule store compare plugin versions; the older ones stop picking up runs. */
   private VersionCheck versionCheck;
   private PickupGate gate;
@@ -229,14 +231,16 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
             instanceIdOf( scheduler ), () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
           try {
             scheduler.getQuartzScheduler().getListenerManager().addTriggerListener( noOverlap );
-          // CWBA-606: which server ran each run; cut-off runs run again elsewhere unless they had finished
-          runJournal = new RunJournal( quartzDs::getConnection,
-            quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),
-            quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim(),
-            instanceIdOf( scheduler ), () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
-          scheduler.getQuartzScheduler().getListenerManager().addJobListener( runJournal );
-          noOverlap.setRunJournal( runJournal );
-          scheduler.requestRecoveryForAll();
+            // CWBA-606: which server ran each run; cut-off runs run again elsewhere unless they had finished
+            runJournal = new RunJournal( quartzDs::getConnection,
+              quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),
+              quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim(),
+              instanceIdOf( scheduler ), () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
+            scheduler.getQuartzScheduler().getListenerManager().addJobListener( runJournal );
+            noOverlap.setRunJournal( runJournal );
+            // CWBA-698: a cut-off run that doesn't run again sends the schedule's failure mail, from one server
+            runJournal.setOnInterrupted( interruptedRunMail( scheduler, runJournal ) );
+            scheduler.requestRecoveryForAll();
           } catch ( org.quartz.SchedulerException e ) {
             throw new org.pentaho.platform.api.scheduler2.SchedulerException( e );
           }
@@ -385,6 +389,18 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
     }
   }
 
+  private InterruptedRunMail interruptedRunMail( QuartzScheduler scheduler, RunJournal journal ) {
+    mailTimer = Executors.newSingleThreadScheduledExecutor( r -> {
+      Thread t = new Thread( r, "helix-scheduler-interrupted-mail" );
+      t.setDaemon( true );
+      return t;
+    } );
+    return new InterruptedRunMail( key -> scheduler.getQuartzScheduler().getJobDetail( key ), run -> {
+      RunJournal.Run now = journal.find( run.job, run.due.getTime() );
+      return now != null && RunJournal.INTERRUPTED.equals( now.state );
+    }, mailTimer );
+  }
+
   private void startClockTimer() {
     if ( clockCheck == null || gate == null || clockTimer != null ) {
       return;
@@ -503,6 +519,10 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
     if ( clockTimer != null ) {
       clockTimer.shutdownNow();
       clockTimer = null;
+    }
+    if ( mailTimer != null ) {
+      mailTimer.shutdownNow();
+      mailTimer = null;
     }
     try {
       QuartzScheduler scheduler = (QuartzScheduler) PentahoSystem.get( IScheduler.class, "IScheduler2", null ); //$NON-NLS-1$

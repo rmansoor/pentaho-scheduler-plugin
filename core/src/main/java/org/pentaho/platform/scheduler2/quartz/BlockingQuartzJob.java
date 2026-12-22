@@ -137,7 +137,7 @@ public class BlockingQuartzJob implements Job {
         jobDataMap.get( QuartzScheduler.RESERVEDMAPKEY_ACTIONID ) != null ? jobDataMap.get( QuartzScheduler.RESERVEDMAPKEY_ACTIONID ).toString() : "",
         messageType,
         jobDataMap.get( "lineage-id" ) != null ? jobDataMap.get( "lineage-id" ).toString() : "",
-        null,
+        serverForAudit( jobExecutionContext ),
         time,
         null ); //$NON-NLS-1$
     }
@@ -167,5 +167,21 @@ public class BlockingQuartzJob implements Job {
     } catch ( Exception e ) {
       getLogger().warn( "Unexpected error recording execution time for job", e );
     }
+  }
+
+  /**
+   * CWBA-698: with a schedule store shared by several servers, the audit value names the server that ran the job
+   * ({@code server=<Quartz instance id>}); otherwise {@code null}, as before.
+   */
+  static String serverForAudit( JobExecutionContext context ) {
+    try {
+      org.quartz.Scheduler scheduler = context.getScheduler();
+      if ( scheduler != null && scheduler.getMetaData().isJobStoreClustered() ) {
+        return "server=" + scheduler.getSchedulerInstanceId();
+      }
+    } catch ( Exception e ) {
+      // no server in the audit line
+    }
+    return null;
   }
 }

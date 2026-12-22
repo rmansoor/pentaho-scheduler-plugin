@@ -28,8 +28,11 @@ import org.quartz.Trigger;
 import org.quartz.TriggerBuilder;
 import org.quartz.impl.StdSchedulerFactory;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -226,5 +229,80 @@ public class RunJournalTest {
   public void aRunNotRunAgainHasNoOriginalDueTime() {
     assertEquals( T0, RunJournal.dueTime( run( T0, false, 0 ) ) );
     assertEquals( T0 - 5_000, RunJournal.dueTime( run( T0, true, T0 - 5_000 ) ) );
+  }
+
+  /** CWBA-698: two servers marking at once: each interrupted run is reported once, by the server that moved it. */
+  @Test
+  public void anInterruptedRunIsReportedByExactlyOneServer() throws Exception {
+    server( "a" ).jobToBeExecuted( run( T0, false, 0 ) );
+    now = T0 + 60_000;
+    try ( Statement s = keepAlive.createStatement() ) { // a stopped at T0
+      s.execute( "INSERT INTO QRTZ6_SCHEDULER_STATE VALUES ('PentahoQuartzScheduler', 'a', " + T0 + ", 7500)" );
+    }
+    List<RunJournal.Run> byB = new ArrayList<>();
+    List<RunJournal.Run> byC = new ArrayList<>();
+    RunJournal c = server( "c" );
+    c.setOnInterrupted( byC::add );
+    // b has read the run as RUNNING; c marks it before b's own update
+    boolean[] raced = { false };
+    RunJournal b = new RunJournal( () -> beforeUpdate( ds.getConnection(), () -> {
+      if ( !raced[ 0 ] ) {
+        raced[ 0 ] = true;
+        c.markInterrupted( 7_500 );
+      }
+    } ), "QRTZ6_", "PentahoQuartzScheduler", "b", () -> now );
+    b.setOnInterrupted( byB::add );
+
+    assertEquals( 0, b.markInterrupted( 7_500 ) );
+    assertTrue( raced[ 0 ] );
+    assertEquals( 0, byB.size() );
+    assertEquals( 1, byC.size() );
+    RunJournal.Run reported = byC.get( 0 );
+    assertEquals( job, reported.job );
+    assertEquals( T0, reported.due.getTime() );
+    assertEquals( "a", reported.server );
+    assertEquals( RunJournal.INTERRUPTED, reported.state );
+    // later rounds report nothing more
+    assertEquals( 0, c.markInterrupted( 7_500 ) );
+    assertEquals( 1, byC.size() );
+  }
+
+  /** CWBA-698: a listener that throws doesn't stop the others being reported. */
+  @Test
+  public void aFailingReportDoesNotStopTheOthers() throws Exception {
+    server( "a" ).jobToBeExecuted( run( T0, false, 0 ) );
+    server( "a" ).jobToBeExecuted( run( T0 + 5_000, false, 0 ) );
+    now = T0 + 60_000;
+    try ( Statement s = keepAlive.createStatement() ) {
+      s.execute( "INSERT INTO QRTZ6_SCHEDULER_STATE VALUES ('PentahoQuartzScheduler', 'a', " + T0 + ", 7500)" );
+    }
+    List<RunJournal.Run> seen = new ArrayList<>();
+    RunJournal b = server( "b" );
+    b.setOnInterrupted( r -> {
+      seen.add( r );
+      throw new IllegalStateException( "mail down" );
+    } );
+    assertEquals( 2, b.markInterrupted( 7_500 ) );
+    assertEquals( 2, seen.size() );
+  }
+
+  /** A connection that runs {@code hook} before preparing the UPDATE that marks a run interrupted. */
+  private static Connection beforeUpdate( Connection real, SqlHook hook ) {
+    return (Connection) Proxy.newProxyInstance( RunJournalTest.class.getClassLoader(),
+      new Class<?>[] { Connection.class }, ( proxy, method, args ) -> {
+        if ( "prepareStatement".equals( method.getName() ) && args != null && args[ 0 ] instanceof String
+          && ( (String) args[ 0 ] ).startsWith( "UPDATE" ) && ( (String) args[ 0 ] ).contains( RunJournal.INTERRUPTED ) ) {
+          hook.run();
+        }
+        try {
+          return method.invoke( real, args );
+        } catch ( InvocationTargetException e ) {
+          throw e.getCause();
+        }
+      } );
+  }
+
+  private interface SqlHook {
+    void run() throws Exception;
   }
 }
