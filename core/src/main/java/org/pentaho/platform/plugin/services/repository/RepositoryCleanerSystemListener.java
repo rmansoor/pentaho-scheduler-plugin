@@ -28,6 +28,7 @@ import org.pentaho.platform.api.scheduler2.IScheduler;
 import org.pentaho.platform.api.scheduler2.SchedulerException;
 import org.pentaho.platform.engine.core.system.PentahoSessionHolder;
 import org.pentaho.platform.engine.core.system.PentahoSystem;
+import org.pentaho.platform.scheduler2.quartz.QuartzScheduler;
 import org.pentaho.platform.util.StringUtil;
 
 import java.util.ArrayList;
@@ -188,7 +189,16 @@ public class RepositoryCleanerSystemListener implements IPluginLifecycleListener
         , "singleTenantAdminUserName", null ), "admin" );
       HashMap<String, Object> parameterMap = new HashMap<>();
       parameterMap.put(RESERVEDMAPKEY_ACTIONUSER, username);
-      scheduler.createJob( RepositoryGcJob.JOB_NAME, RepositoryGcJob.class, parameterMap, trigger );
+      if ( scheduler instanceof QuartzScheduler ) {
+        // CWBA-605: servers sharing one schedule store that start together all find no job; a fixed id lets the
+        // store keep one GC job instead of one per server
+        if ( ( (QuartzScheduler) scheduler ).createJobOnce( RepositoryGcJob.JOB_NAME, RepositoryGcJob.class, parameterMap,
+          trigger ) == null ) {
+          logger.info( "Another server has just created the repository GC job" );
+        }
+      } else {
+        scheduler.createJob( RepositoryGcJob.JOB_NAME, RepositoryGcJob.class, parameterMap, trigger );
+      }
     }
   }
 

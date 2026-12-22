@@ -69,6 +69,7 @@ import org.quartz.CronTrigger;
 import org.quartz.DateBuilder;
 import org.quartz.JobBuilder;
 import org.quartz.JobDataMap;
+import org.quartz.ObjectAlreadyExistsException;
 import org.quartz.JobDetail;
 import org.quartz.JobKey;
 import org.quartz.Scheduler;
@@ -468,6 +469,42 @@ public class QuartzScheduler implements IScheduler {
    */
   protected Job createJob( String jobName, Map<String, Object> jobParams, IJobTrigger trigger,
                            IBackgroundExecutionStreamProvider outputStreamProvider ) throws SchedulerException {
+    return createJob( jobName, jobParams, trigger, outputStreamProvider, null );
+  }
+
+  /**
+   * Creates a job that may exist only once in the schedule store, such as a system job that every server creates at
+   * start-up when it finds none (CWBA-605). The job gets a fixed id instead of a random one, so when several servers
+   * sharing one store start together, the store keeps the first and refuses the others.
+   *
+   * @return the job, or {@code null} when a job with this name and owner already exists under its fixed id
+   */
+  public Job createJobOnce( String jobName, Class<? extends IAction> action, Map<String, Object> jobParams,
+                            IJobTrigger trigger ) throws SchedulerException {
+    if ( action == null ) {
+      throw new SchedulerException( Messages.getString( QUARTZ_SCHEDULER_ERROR_0003_ACTION_IS_NULL ) );
+    }
+    Map<String, Object> params = jobParams == null ? new HashMap<>() : new HashMap<>( jobParams );
+    params.put( IScheduler.RESERVEDMAPKEY_ACTIONCLASS, action.getName() );
+    try {
+      Job ret = createJob( jobName, params, trigger, null, ONCE_ID );
+      ret.setSchedulableClass( action.getName() );
+      return ret;
+    } catch ( SchedulerException e ) {
+      if ( e.getCause() instanceof ObjectAlreadyExistsException ) {
+        logger.info( "Job " + jobName + " already exists in the schedule store; not created again" );
+        return null;
+      }
+      throw e;
+    }
+  }
+
+  /** The id part of a job created by {@link #createJobOnce}. */
+  static final String ONCE_ID = "once";
+
+  private Job createJob( String jobName, Map<String, Object> jobParams, IJobTrigger trigger,
+                         IBackgroundExecutionStreamProvider outputStreamProvider, String fixedId )
+    throws SchedulerException {
 
     String curUser = getCurrentUser();
 
@@ -477,7 +514,8 @@ public class QuartzScheduler implements IScheduler {
       curUser = jobOwner.toString();
     }
 
-    QuartzJobKey jobId = new QuartzJobKey( jobName, curUser );
+    QuartzJobKey jobId = fixedId == null ? new QuartzJobKey( jobName, curUser )
+      : QuartzJobKey.withId( jobName, curUser, fixedId );
     logger.debug( " QuartzScheduler has received a request to createJob with jobId " + jobId );
 
     MutableTrigger quartzTrigger = createQuartzTrigger( trigger, jobId );
@@ -507,7 +545,8 @@ public class QuartzScheduler implements IScheduler {
     try {
       Scheduler scheduler = getQuartzScheduler();
       if ( triggerCalendar != null ) {
-        scheduler.addCalendar( jobId.toString(), triggerCalendar, false, false );
+        // a fixed id may meet the calendar of an earlier attempt that stopped before its job was stored
+        scheduler.addCalendar( jobId.toString(), triggerCalendar, fixedId != null, false );
         quartzTrigger.setCalendarName( jobId.toString() );
       }
       logger.debug(
