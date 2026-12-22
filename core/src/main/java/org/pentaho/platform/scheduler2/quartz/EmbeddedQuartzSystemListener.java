@@ -130,6 +130,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
           clockCheck = ClockCheck.forStore( ds, quartzProps );
           quartzDs = ds;
           useSharedClockJobStore( quartzProps );
+          useBatchPickup( quartzProps );
           quartzPropsUsed = quartzProps;
         }
         QuartzScheduler scheduler = (QuartzScheduler) PentahoSystem.get( IScheduler.class, "IScheduler2", null ); //$NON-NLS-1$
@@ -357,6 +358,21 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
     if ( SharedStoreChecks.isClustered( quartzProps ) && org.quartz.impl.jdbcjobstore.JobStoreTX.class.getName().equals(
       quartzProps.getProperty( JOB_STORE_CLASS, "" ).trim() ) ) {
       quartzProps.setProperty( JOB_STORE_CLASS, SharedClockJobStore.class.getName() );
+    }
+  }
+
+  static final String BATCH_MAX = "org.quartz.scheduler.batchTriggerAcquisitionMaxCount";
+  static final String BATCH_AHEAD = "org.quartz.scheduler.batchTriggerAcquisitionFireAheadTimeWindow";
+
+  /**
+   * CWBA-611: with a shared store, each server picks up to 10 due runs per trip to the database, up to 1 s ahead. On
+   * PostgreSQL with 3 servers and 60 schedules due together, that halved the median and the p95 lateness. Values an
+   * administrator set stay; a server's own store keeps Quartz's defaults (one at a time).
+   */
+  static void useBatchPickup( Properties quartzProps ) {
+    if ( SharedStoreChecks.isClustered( quartzProps ) ) {
+      quartzProps.putIfAbsent( BATCH_MAX, "10" );
+      quartzProps.putIfAbsent( BATCH_AHEAD, "1000" );
     }
   }
 

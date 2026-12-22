@@ -38,3 +38,18 @@ https://build.orl.eng.hitachivantara.com/hosted/scheduler-plugin/latest/pentaho-
 5. Browse to content and exercise the scheduler.  Go to the scheduler perspective and exercise the scheduler.
 
 At this point the server and schedules should behave as normal.
+
+## Several servers sharing one schedule store: sizing
+
+With `org.quartz.jobStore.isClustered = true` (see the `[Helix]` notes in `assembly/src/main/quartz/quartz.properties`),
+each server picks up to 10 due runs per trip to the database, up to 1 s early. A server's own store keeps Quartz's
+defaults.
+
+Size the thread pool from the busiest moment:
+
+    threads (all servers together) ≈ schedules due at the same time × run time (s) ÷ acceptable lateness (s)
+
+For example, 1,000 runs of 0.1 s due together with 5 s acceptable lateness need about 20 threads across the servers.
+Measured on PostgreSQL 16 with 3 servers of 10 threads each (CWBA-611, a laptop): 60 schedules due together started
+0.12 s late (median), 0.33 s at p95; 1,000 runs of 0.1 s due together started about 4 s late (median) and 10 s at p95,
+because 30 threads need at least 3.3 s for them.
