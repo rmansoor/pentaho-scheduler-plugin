@@ -52,7 +52,7 @@ public class BlockingQuartzJob implements Job {
     long start = System.currentTimeMillis();
     long end = start;
     try {
-      if ( getBlockoutManager().shouldFireNow() || isBlockoutAction( jobExecutionContext ) ) { // We should always let the blockouts fire
+      if ( shouldFireNow( getBlockoutManager(), jobExecutionContext ) || isBlockoutAction( jobExecutionContext ) ) { // We should always let the blockouts fire
         makeAuditRecord( 0, messageType, jobExecutionContext );
         // Record the actual execution time - this ensures Last Run is updated ONLY when the job actually executes
         recordExecutionTime( jobExecutionContext );
@@ -80,6 +80,21 @@ public class BlockingQuartzJob implements Job {
       messageType = jobRestarted ? MessageTypes.RECREATED_INSTANCE_END : MessageTypes.INSTANCE_END;
     } finally {
       makeAuditRecord( ( (float) ( end - start ) / 1000 ), messageType, jobExecutionContext );
+    }
+  }
+
+  /**
+   * Whether no blockout time stops the job now. The check lists every schedule, and a failure there (CWBA-503: a
+   * one-time schedule deleted by Quartz while the list was made) must not lose this run without a message: the
+   * failure is logged and the job runs, as when the blockout manager cannot be found.
+   */
+  private boolean shouldFireNow( IBlockoutManager blockoutManager, JobExecutionContext jobExecutionContext ) {
+    try {
+      return blockoutManager.shouldFireNow();
+    } catch ( RuntimeException e ) {
+      getLogger().warn( "Could not check the blockout times for job '"
+          + jobExecutionContext.getJobDetail().getKey().getName() + "'. Executing the job anyway", e );
+      return true;
     }
   }
 

@@ -1,0 +1,113 @@
+name: ci
+
+# Builds the scheduler plugin's core jar and runs its unit tests, for pull requests to helix/11.1 and pushes to it
+# (CWBA-503). Publishing the patched plugin to the registry the Pentaho Server build reads is not done here.
+
+on:
+  push:
+    branches: [ 'helix/11.1' ]
+  pull_request:
+    branches: [ 'helix/11.1' ]
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check that the packages token is set
+        env:
+          PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
+        run: |
+          if [ -z "$PACKAGES_READ_TOKEN" ]; then
+            echo "::error title=Packages token missing::Add the repository secret PACKAGES_READ_TOKEN: a classic personal access token with the read:packages scope, for rmansoor's GitHub Packages Maven registry (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - id: m2
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: m2-ci-${{ hashFiles('**/pom.xml') }}
+          restore-keys: m2-ci-
+
+      # Pentaho's 11.1 artifacts (parent POMs, platform, Kettle, ...) come from rmansoor/pentaho-platform's GitHub
+      # Packages registry. Some of them are private, so this needs the PACKAGES_READ_TOKEN repository secret (a classic
+      # personal access token with read:packages), as rmansoor/data-access does.
+      - name: Write Maven settings
+        run: |
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<'EOF'
+          <settings>
+            <servers>
+              <server>
+                <id>github-packages</id>
+                <username>${env.GITHUB_ACTOR}</username>
+                <password>${env.PACKAGES_READ_TOKEN}</password>
+              </server>
+            </servers>
+            <mirrors>
+              <mirror>
+                <id>github-packages</id>
+                <mirrorOf>*,!central,!ci-repository,!github-packages</mirrorOf>
+                <url>https://maven.pkg.github.com/rmansoor/pentaho-platform</url>
+              </mirror>
+            </mirrors>
+            <profiles>
+              <profile>
+                <id>github-packages</id>
+                <repositories>
+                  <repository>
+                    <id>github-packages</id>
+                    <url>https://maven.pkg.github.com/rmansoor/pentaho-platform</url>
+                    <snapshots><enabled>true</enabled></snapshots>
+                  </repository>
+                  <repository>
+                    <id>ci-repository</id>
+                    <url>file://${env.RUNNER_TEMP}/ci-repository</url>
+                  </repository>
+                </repositories>
+                <pluginRepositories>
+                  <pluginRepository>
+                    <id>github-packages</id>
+                    <url>https://maven.pkg.github.com/rmansoor/pentaho-platform</url>
+                    <snapshots><enabled>true</enabled></snapshots>
+                  </pluginRepository>
+                </pluginRepositories>
+              </profile>
+            </profiles>
+            <activeProfiles>
+              <activeProfile>github-packages</activeProfile>
+            </activeProfiles>
+          </settings>
+          EOF
+
+      - name: Build and unit tests
+        env:
+          PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
+        run: .github/ci-mvn.sh -B -ntp -pl core -am verify
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: surefire-reports
+          path: core/target/surefire-reports/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.m2.outputs.cache-hit != 'true'
+        with:
+          path: ~/.m2/repository
+          key: m2-ci-${{ hashFiles('**/pom.xml') }}

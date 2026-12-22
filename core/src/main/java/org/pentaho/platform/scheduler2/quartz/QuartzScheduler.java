@@ -871,19 +871,23 @@ public class QuartzScheduler implements IScheduler {
           if ( trigger == null ) {
             continue;
           }
+          JobDetail jobDetail = getJobDetail( jobKey );
+          if ( jobDetail == null ) {
+            // Deleted since the keys were listed: Quartz removes a one-time schedule as soon as it has run, and this
+            // list is made before every run (blockout check), so this happens whenever schedules end together.
+            logger.debug( "Job deleted while the jobs were listed, left out: " + jobKey );
+            continue;
+          }
           Job job = new Job();
           job.setGroupName( groupName );
-          JobDetail jobDetail = getJobDetail( jobKey );
-          if ( jobDetail != null ) {
-            job.setUserName( jobDetail.getKey().getGroup() );
-            job.setJobParams( jobDetail.getJobDataMap().getWrappedMap() );
-          }
+          job.setUserName( jobDetail.getKey().getGroup() );
+          job.setJobParams( jobDetail.getJobDataMap().getWrappedMap() );
 
           job.setJobId( jobId );
           setJobTrigger( scheduler, job, trigger );
           job.setJobName( QuartzJobKey.parse( jobId ).getJobName() );
           setJobNextRun( job, trigger );
-          job.setLastRun( getLastRun( trigger ) );
+          job.setLastRun( getLastRun( jobDetail ) );
           if ( ( filter == null ) || filter.accept( job ) ) {
             jobs.add( job );
           }
@@ -914,9 +918,22 @@ public class QuartzScheduler implements IScheduler {
       return null;
     }
 
+    return getLastRun( jobDetail );
+  }
+
+  /**
+   * The last run recorded in a job's details.
+   *
+   * @param jobDetail the job's details; null when the job no longer exists (a one-time schedule is deleted as soon as
+   *                  it has run, also while another thread is reading it)
+   * @return the last run time of the job, or null if it never executed or no longer exists
+   */
+  private Date getLastRun( JobDetail jobDetail ) {
+    if ( jobDetail == null || jobDetail.getJobDataMap() == null ) {
+      return null;
+    }
     JobDataMap jobDataMap = jobDetail.getJobDataMap();
-    boolean hasKey = jobDetail.getJobDataMap().containsKey( RESERVEDMAPKEY_LAST_EXECUTION_TIME );
-    if ( !hasKey ) {
+    if ( !jobDataMap.containsKey( RESERVEDMAPKEY_LAST_EXECUTION_TIME ) ) {
       return null;
     }
 
