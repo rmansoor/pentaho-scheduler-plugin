@@ -43,6 +43,8 @@ import org.pentaho.platform.engine.core.system.PentahoSessionHolder;
 import org.pentaho.platform.engine.core.system.PentahoSystem;
 import org.pentaho.platform.engine.security.SecurityHelper;
 import org.pentaho.platform.scheduler2.blockout.BlockoutAction;
+import org.pentaho.platform.scheduler2.quartz.ClusterPause;
+import org.pentaho.platform.scheduler2.quartz.QuartzScheduler;
 import org.pentaho.platform.security.policy.rolebased.actions.AdministerSecurityAction;
 import org.pentaho.platform.security.policy.rolebased.actions.SchedulerAction;
 import org.pentaho.platform.security.policy.rolebased.actions.SchedulerExecuteAction;
@@ -427,7 +429,13 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
   @Override
   public String start() throws SchedulerException {
-    if ( isScheduleAllowed() ) {
+    ClusterPause pause = clusterPause();
+    if ( pause != null ) {
+      // CWBA-604: resumes every server sharing the schedule store; administrators only
+      if ( canAdminister() ) {
+        setClusterPaused( pause, false );
+      }
+    } else if ( isScheduleAllowed() ) {
       getScheduler().start();
     }
 
@@ -436,7 +444,13 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
   @Override
   public String pause() throws SchedulerException {
-    if ( isScheduleAllowed() ) {
+    ClusterPause pause = clusterPause();
+    if ( pause != null ) {
+      // CWBA-604: pauses every server sharing the schedule store; administrators only
+      if ( canAdminister() ) {
+        setClusterPaused( pause, true );
+      }
+    } else if ( isScheduleAllowed() ) {
       getScheduler().pause();
     }
 
@@ -758,6 +772,20 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
       return principalName.equals( job.getUserName() );
     } );
+  }
+
+  /** With a shared schedule store, its pause for all servers; {@code null} otherwise. */
+  protected ClusterPause clusterPause() {
+    IScheduler scheduler = getScheduler();
+    return scheduler instanceof QuartzScheduler ? ( (QuartzScheduler) scheduler ).getClusterPause() : null;
+  }
+
+  private void setClusterPaused( ClusterPause pause, boolean paused ) throws SchedulerException {
+    try {
+      pause.setPaused( paused, getSession().getName() );
+    } catch ( java.sql.SQLException e ) {
+      throw new SchedulerException( e );
+    }
   }
 
   protected boolean canAdminister() {
