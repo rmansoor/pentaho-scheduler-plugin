@@ -26,8 +26,8 @@ import org.junit.Test;
 import org.pentaho.platform.JaxbContextResolver; // TODO update to pentaho-platform-extension class org.pentaho.platform.web.http.api.resources.JaxbContextResolver
 import org.pentaho.platform.api.scheduler2.IJobScheduleParam;
 
-import javax.xml.bind.JAXBContext;
-import javax.xml.bind.Unmarshaller;
+import jakarta.xml.bind.JAXBContext;
+import jakarta.xml.bind.Unmarshaller;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URL;
