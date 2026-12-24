@@ -26,6 +26,7 @@
     <jakarta.servlet.version>6.0.0</jakarta.servlet.version>
     <jaxws-rt.version>4.0.1</jaxws-rt.version>
     <jaxb-runtime.version>4.0.5</jaxb-runtime.version>
+    <jersey.version>3.1.11</jersey.version>
     <ehcache-core.version>2.5.1</ehcache-core.version>
     <quartz.version>1.7.2</quartz.version>
     <quartz-oracle.version>1.7.2</quartz-oracle.version>
@@ -47,6 +48,24 @@
       </dependency>
     </dependencies>
   </dependencyManagement>
+  <build>
+    <plugins>
+      <!-- helix-10.1: tests on Java 17 and 21. gwtmockito (Mockito 1, cglib) and older test helpers need java.lang and
+           java.util opened; keep the parent's encoding and coverage agent arguments. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>default-test</id>
+            <configuration>
+              <argLine>-Dfile.encoding=UTF-8 @{jacocoSurefireArgLine} --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED</argLine>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
   <modules>
       <module>core</module>
       <module>ui</module>
