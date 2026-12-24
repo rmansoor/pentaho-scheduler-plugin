@@ -21,8 +21,8 @@
 package org.pentaho.platform.scheduler2.ws;
 
 import java.util.Map;
-import jakarta.jws.WebService;
-import jakarta.xml.bind.annotation.adapters.XmlJavaTypeAdapter;
+import javax.jws.WebService;
+import javax.xml.bind.annotation.adapters.XmlJavaTypeAdapter;
 
 import org.pentaho.platform.api.scheduler2.ComplexJobTrigger;
 import org.pentaho.platform.api.scheduler2.Job;
@@ -104,16 +104,7 @@ public interface ISchedulerService {
    */
   public int getSchedulerStatus() throws SchedulerException;
 
-  default public boolean canStopScheduler() {
-    return true;
-  }
-
-  /**
-   * Checks if the logged user has the permission to manage its schedules.
-   *
-   * @return true if it can, false otherwise.
-   */
-  default boolean canSchedule() {
+  default public  boolean canStopScheduler (){
     return true;
   }
 }
