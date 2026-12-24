@@ -20,16 +20,13 @@
 
 package org.pentaho.platform.web.http.api.resources;
 
-import com.sun.jersey.api.json.JSONJAXBContext;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.pentaho.platform.JaxbContextResolver; // TODO update to pentaho-platform-extension class org.pentaho.platform.web.http.api.resources.JaxbContextResolver
 import org.pentaho.platform.api.scheduler2.IJobScheduleParam;
 
-import jakarta.xml.bind.JAXBContext;
-import jakarta.xml.bind.Unmarshaller;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.URL;
 import java.util.List;
 
@@ -134,35 +131,11 @@ public class JobScheduleRequestJaxbIT {
   }
 
   /**
-   * Unmarshall json string to Object. Simulates current technology stack unmarshalling process.
-   * Code is taken from current technology stack of spring,jersey,jackson and jaxb.
-   * Slightly modified this function @see <a href="https://github.com/javaee/jersey-1.x/blob/1.19.1/jersey-json/src/main/java/com/sun/jersey/json/impl/provider/entity/JSONRootElementProvider.java#L148-L158">JSONRootElementProvider#readFrom</a>
-   * <p/>
-   * code snippet:
-   * <pre>
-   *     protected final Object readFrom(Class<Object> type, MediaType mediaType,
-   *             Unmarshaller u, InputStream entityStream)
-   *             throws JAXBException {
-   *         final Charset c = getCharset(mediaType);
-   *
-   *
-   *         try {
-   *             return JSONJAXBContext.getJSONUnmarshaller(u, getJAXBContext(type)).
-   *                     unmarshalFromJSON(new InputStreamReader(entityStream, c), type);
-   *         } catch (JsonFormatException e) {
-   *             throw new WebApplicationException(e, Status.BAD_REQUEST);
-   *         }
-   * </pre>
-   * @param type
-   * @param entityStream
-   * @return
-   * @param <T>
-   * @throws Exception
+   * Unmarshal a JSON stream to an object using the mapper supplied by {@link JaxbContextResolver}, as the Jersey 3
+   * Jackson provider does for the scheduler endpoints.
    */
   protected final <T extends Object> T readFrom( Class<T> type, InputStream entityStream ) throws Exception {
-    JAXBContext jaxbContext = jaxbContextResolver.getContext( type );
-    Unmarshaller unmarshaller = jaxbContext.createUnmarshaller();
-
-    return JSONJAXBContext.getJSONUnmarshaller(unmarshaller , jaxbContext).unmarshalFromJSON(new InputStreamReader(entityStream), type);
+    ObjectMapper mapper = jaxbContextResolver.getContext( type );
+    return mapper.readValue( entityStream, type );
   }
 }
