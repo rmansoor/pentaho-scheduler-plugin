@@ -392,6 +392,21 @@ public class QuartzSchedulerTest {
   }
 
   @Test
+  public void testGetJobsLeavesOutTheRetryOfAFailedRun() throws Exception {
+    // CWBA-1013: the one retry the scheduler makes of a failed run has the schedule's name; it isn't a schedule
+    Scheduler quartz = mock( Scheduler.class );
+    QuartzScheduler scheduler = schedulerOver( quartz );
+    JobDetail retry = jobDetail( FINISHED_JOB_ID );
+    retry.getJobDataMap().put( QuartzScheduler.RESERVEDMAPKEY_RESTART_FLAG, Boolean.TRUE );
+    when( quartz.getJobDetail( new JobKey( FINISHED_JOB_ID, "admin" ) ) ).thenReturn( retry );
+
+    java.util.List<org.pentaho.platform.api.scheduler2.IJob> jobs = scheduler.getJobs( null );
+
+    assertEquals( 1, jobs.size() );
+    assertEquals( LIVE_JOB_ID, jobs.get( 0 ).getJobId() );
+  }
+
+  @Test
   public void testGetLastRunOfADeletedJobIsNull() throws Exception {
     Scheduler quartz = mock( Scheduler.class );
     QuartzScheduler scheduler = schedulerOver( quartz );

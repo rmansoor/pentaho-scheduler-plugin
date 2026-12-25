@@ -208,6 +208,10 @@ public class ActionAdapterQuartzJobTest {
     verify( scheduler ).createJob( eq( "testJob" ), eq( action.getClass() ), paramsCaptor.capture(),
       triggerCaptor.capture(), any() );
     assertEquals( Boolean.TRUE, paramsCaptor.getValue().get( QuartzScheduler.RESERVEDMAPKEY_RESTART_FLAG ) );
+    // CWBA-1013: the retry belongs to the schedule that failed
+    assertEquals( new QuartzJobKey( "testJob", ACTION_USER ).toString(),
+      paramsCaptor.getValue().get( PerPersonRuns.RETRY_OF ) );
+    assertEquals( "false", paramsCaptor.getValue().get( LastRunFailures.RETRY_ONCE ) );
     assertEquals( "RUN_ONCE", triggerCaptor.getValue().getUiPassParam() );
     assertEquals( 0, triggerCaptor.getValue().getRepeatCount() );
     assertEquals( 1, triggerCaptor.getValue().getRepeatInterval() );

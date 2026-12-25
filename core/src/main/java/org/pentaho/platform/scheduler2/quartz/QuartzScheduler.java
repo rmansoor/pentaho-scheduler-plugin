@@ -424,6 +424,12 @@ public class QuartzScheduler implements IScheduler {
      .build();
   }
 
+  /** A job the scheduler made to retry a failed run once (see ActionAdapterQuartzJob). */
+  static boolean isRestart( JobDetail jobDetail ) {
+    Object flag = jobDetail.getJobDataMap() == null ? null : jobDetail.getJobDataMap().get( RESERVEDMAPKEY_RESTART_FLAG );
+    return flag != null && Boolean.parseBoolean( String.valueOf( flag ) );
+  }
+
   /** Whether several servers share this scheduler's store (Quartz clustering). */
   boolean isSharedStore() {
     try {
@@ -1042,6 +1048,10 @@ public class QuartzScheduler implements IScheduler {
             // Deleted since the keys were listed: Quartz removes a one-time schedule as soon as it has run, and this
             // list is made before every run (blockout check), so this happens whenever schedules end together.
             logger.debug( "Job deleted while the jobs were listed, left out: " + jobKey );
+            continue;
+          }
+          if ( isRestart( jobDetail ) ) {
+            // CWBA-1013: the scheduler's one retry of a failed run belongs to its schedule; it isn't a schedule
             continue;
           }
           Job job = new Job();

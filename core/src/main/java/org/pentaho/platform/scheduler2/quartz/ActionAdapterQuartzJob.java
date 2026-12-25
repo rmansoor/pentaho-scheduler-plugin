@@ -289,6 +289,12 @@ public class ActionAdapterQuartzJob implements Job {
             QuartzJobKey jobKey = QuartzJobKey.parse( context.getJobDetail().getKey().getName() );
             String jobName = jobKey.getJobName();
             jobParams.put( QuartzScheduler.RESERVEDMAPKEY_RESTART_FLAG, Boolean.TRUE );
+            // CWBA-1013: the retry belongs to this schedule. It isn't listed as a schedule of its own, and its result
+            // is this schedule's last run (not a separate one-time failure under the same name).
+            if ( !jobParams.containsKey( PerPersonRuns.RETRY_OF ) ) {
+              jobParams.put( PerPersonRuns.RETRY_OF, context.getJobDetail().getKey().getName() );
+              jobParams.put( LastRunFailures.RETRY_ONCE, String.valueOf( LastRunFailures.wontRunAgain( context ) ) );
+            }
             WorkItemLifecycleEventUtil.publish( workItemName, params, WorkItemLifecyclePhase.RESTARTED );
             scheduler.createJob( jobName, iaction, jobParams, trigger, streamProvider );
             log.warn( "New RunOnce job created for " + jobName + " -> possible startup synchronization error" );
