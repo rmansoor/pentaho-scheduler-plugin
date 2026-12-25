@@ -189,12 +189,13 @@ public class ActionAdapterQuartzJobTest {
       ( (java.util.concurrent.Callable<?>) invocation.getArgument( 1 ) ).call() );
     SecurityHelper.setMockInstance( securityHelper );
 
+    JobExecutionContext failed = context();
     try ( StaticMocks staticMocks = new StaticMocks() ) {
       staticMocks.actionUtil.when( () -> ActionUtil.createActionBean( null, ACTION_ID ) ).thenReturn( action );
       staticMocks.pentahoSystem.when( PentahoSystem::getObjectFactory ).thenReturn( objectFactory );
 
       try {
-        testJob( actionInvoker ).invokeAction( null, ACTION_ID, ACTION_USER, context(), new HashMap<>() );
+        testJob( actionInvoker ).invokeAction( null, ACTION_ID, ACTION_USER, failed, new HashMap<>() );
         fail( "Expected invocation failure to be reported to Quartz" );
       } catch ( JobExecutionException expected ) {
         // The initial invocation still fails after the one-time retry is scheduled.
@@ -209,8 +210,7 @@ public class ActionAdapterQuartzJobTest {
       triggerCaptor.capture(), any() );
     assertEquals( Boolean.TRUE, paramsCaptor.getValue().get( QuartzScheduler.RESERVEDMAPKEY_RESTART_FLAG ) );
     // CWBA-1013: the retry belongs to the schedule that failed
-    assertEquals( new QuartzJobKey( "testJob", ACTION_USER ).toString(),
-      paramsCaptor.getValue().get( PerPersonRuns.RETRY_OF ) );
+    assertEquals( failed.getJobDetail().getKey().getName(), paramsCaptor.getValue().get( PerPersonRuns.RETRY_OF ) );
     assertEquals( "false", paramsCaptor.getValue().get( LastRunFailures.RETRY_ONCE ) );
     assertEquals( "RUN_ONCE", triggerCaptor.getValue().getUiPassParam() );
     assertEquals( 0, triggerCaptor.getValue().getRepeatCount() );
