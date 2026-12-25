@@ -151,6 +151,142 @@ public class ActionRunnerTest {
     }
   }
 
+  // region CWBA-433: a run that fails halfway stores no repository output
+
+  /** Like a repository output stream: holds the bytes and "stores the file" on flush or close. */
+  private static class StoringOutputStream extends java.io.ByteArrayOutputStream implements ISourcesStreamEvents {
+    private IStreamListener listener;
+    private int stores;
+    private String stored;
+
+    @Override
+    public void addListener( IStreamListener listener ) {
+      this.listener = listener;
+    }
+
+    @Override
+    public void flush() {
+      stores++;
+      stored = toString();
+      listener.fileCreated( "/home/testUser/output.csv" );
+    }
+
+    @Override
+    public void close() {
+      flush();
+    }
+  }
+
+  private ActionRunner storingRunner( IAction action, StoringOutputStream out, boolean[] emailSent ) throws Exception {
+    String outputPath = "/home/testUser/output.csv";
+    IBackgroundExecutionStreamProvider streamProvider = Mockito.mock( IBackgroundExecutionStreamProvider.class );
+    when( streamProvider.getInputStream() ).thenReturn( mock( InputStream.class ) );
+    when( streamProvider.getOutputPath() ).thenReturn( outputPath );
+    when( streamProvider.getOutputStream() ).thenReturn( out );
+    return new ActionRunner( action, "actionUser", createMapWithUserLocale(), streamProvider ) {
+      @Override
+      protected String resolveOutputFilePath() {
+        return outputPath;
+      }
+
+      @Override
+      protected void sendEmail( Map<String, Object> actionParams ) {
+        emailSent[0] = true;
+      }
+
+      @Override
+      protected void deleteFileIfEmpty() {
+        // not under test here
+      }
+    };
+  }
+
+  /** The action writes, flushes and closes, then fails: nothing is stored. */
+  @Test
+  public void testRunFailingHalfwayStoresNoOutput() throws Exception {
+    StoringOutputStream out = new StoringOutputStream();
+    StreamAction action = new StreamAction( given -> {
+      given.write( "half a report".getBytes() );
+      given.flush();
+      given.close();
+      throw new IllegalStateException( "execution failed for an unspecified reason" );
+    }, true );
+    boolean[] emailSent = new boolean[ 1 ];
+
+    try {
+      storingRunner( action, out, emailSent ).call();
+      org.junit.Assert.fail();
+    } catch ( ActionInvocationException expected ) {
+      // the run failed
+    }
+
+    assertEquals( 0, out.stores );
+    assertEquals( 0, out.size() );
+    assertFalse( emailSent[ 0 ] );
+  }
+
+  /** The action reports failure without throwing: nothing is stored, and the runner does not wait for a file. */
+  @Test( timeout = 10000 )
+  public void testRunReportingFailureStoresNoOutput() throws Exception {
+    StoringOutputStream out = new StoringOutputStream();
+    StreamAction action = new StreamAction( given -> given.write( "partial".getBytes() ), false );
+    boolean[] emailSent = new boolean[ 1 ];
+
+    assertFalse( storingRunner( action, out, emailSent ).call() );
+
+    assertEquals( 0, out.stores );
+    assertFalse( emailSent[ 0 ] );
+  }
+
+  /** A good run is stored once, after the action, even if the action closed the stream itself. */
+  @Test( timeout = 10000 )
+  public void testGoodRunIsStoredOnceAfterTheAction() throws Exception {
+    StoringOutputStream out = new StoringOutputStream();
+    StreamAction action = new StreamAction( given -> {
+      given.write( "a,b\n1,2\n".getBytes() );
+      given.close();
+      assertEquals( "nothing is stored while the action runs", 0, out.stores );
+    }, true );
+    boolean[] emailSent = new boolean[ 1 ];
+
+    assertFalse( storingRunner( action, out, emailSent ).call() );
+
+    assertEquals( 1, out.stores );
+    assertEquals( "a,b\n1,2\n", out.stored );
+    assertTrue( emailSent[ 0 ] );
+  }
+
+  interface StreamBody {
+    void run( OutputStream given ) throws Exception;
+  }
+
+  /** An action that writes to the output stream the runner gives it. */
+  public static class StreamAction implements IAction {
+    private final StreamBody body;
+    private final boolean success;
+    private OutputStream outputStream;
+
+    StreamAction( StreamBody body, boolean success ) {
+      this.body = body;
+      this.success = success;
+    }
+
+    public void setOutputStream( OutputStream outputStream ) {
+      this.outputStream = outputStream;
+    }
+
+    @Override
+    public void execute() throws Exception {
+      body.run( outputStream );
+    }
+
+    @Override
+    public boolean isExecutionSuccessful() {
+      return success;
+    }
+  }
+  // endregion
+
   @Rule
   public final ExpectedException exception = ExpectedException.none();
 

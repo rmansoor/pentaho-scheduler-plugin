@@ -72,6 +72,7 @@ import org.quartz.CronScheduleBuilder;
 import org.quartz.CronTrigger;
 import org.quartz.JobBuilder;
 import org.quartz.JobDataMap;
+import org.quartz.ObjectAlreadyExistsException;
 import org.quartz.JobDetail;
 import org.quartz.JobKey;
 import org.quartz.Scheduler;
@@ -125,6 +126,8 @@ public class QuartzScheduler implements IScheduler {
 
   private static final Pattern sequencePattern = Pattern.compile( "\\d+\\-\\d+" ); //$NON-NLS-1$
 
+  /** CWBA-701: one schedule edit at a time, across all servers when the store is shared. */
+  private volatile ScheduleEditLock editLock = new ScheduleEditLock();
   private static final Pattern intervalPattern = Pattern.compile( "[\\d*]+/[\\d]+" ); //$NON-NLS-1$
 
   private static final Pattern qualifiedDayPattern = Pattern.compile( "\\d+#\\d+" ); //$NON-NLS-1$
@@ -292,9 +295,58 @@ public class QuartzScheduler implements IScheduler {
     JobDataMap jobDataMap = new JobDataMap( jobParams );
     JobDetail jobDetail = JobBuilder.newJob( BlockingQuartzJob.class )
       .withIdentity( jobId.toString(), jobId.getUserName() )
+     .requestRecovery( isSharedStore() )
       .setJobData( jobDataMap )
       .build();
     return jobDetail;
+  }
+
+  /** Whether several servers share this scheduler's store (Quartz clustering). */
+  boolean isSharedStore() {
+    try {
+      return getQuartzScheduler().getMetaData().isJobStoreClustered();
+    } catch ( Exception e ) {
+      return false;
+    }
+  }
+
+  /**
+   * CWBA-606 (decided 2026-12-22): with a shared store, a run cut off by a dying server runs again on another one.
+   * Schedules made before that don't ask Quartz for it yet; this sets it on each of them, in place.
+   *
+   * @return how many schedules were changed
+   */
+  public int requestRecoveryForAll() throws SchedulerException {
+    int changed = 0;
+    try {
+      Scheduler scheduler = getQuartzScheduler();
+      for ( String group : scheduler.getJobGroupNames() ) {
+        for ( JobKey key : scheduler.getJobKeys( GroupMatcher.jobGroupEquals( group ) ) ) {
+          jobDetailLock.writeLock().lock();
+          try {
+            JobDetail old = scheduler.getJobDetail( key );
+            if ( old == null || old.requestsRecovery() ) {
+              continue;
+            }
+            JobBuilder b = JobBuilder.newJob( old.getJobClass() ).withIdentity( key ).usingJobData( old.getJobDataMap() )
+              .storeDurably( old.isDurable() ).requestRecovery( true );
+            if ( old.getDescription() != null ) {
+              b.withDescription( old.getDescription() );
+            }
+            scheduler.addJob( b.build(), true, true );
+            changed++;
+          } finally {
+            jobDetailLock.writeLock().unlock();
+          }
+        }
+      }
+    } catch ( org.quartz.SchedulerException e ) {
+      throw new SchedulerException( e );
+    }
+    if ( changed > 0 ) {
+      logger.info( changed + " schedule(s) now run again on another server when theirs stops mid-run" );
+    }
+    return changed;
   }
 
   private Calendar createQuartzCalendar( ComplexJobTrigger complexJobTrigger ) {
@@ -397,7 +449,8 @@ public class QuartzScheduler implements IScheduler {
     try {
       Scheduler scheduler = getQuartzScheduler();
       if ( triggerCalendar != null ) {
-        scheduler.addCalendar( jobId.toString(), triggerCalendar, false, false );
+        // a fixed id may meet the calendar of an earlier attempt that stopped before its job was stored
+        scheduler.addCalendar( jobId.toString(), triggerCalendar, fixedId != null || inPlace, inPlace );
         quartzTrigger.setCalendarName( jobId.toString() );
       }
       logger
@@ -432,6 +485,64 @@ public class QuartzScheduler implements IScheduler {
     job.setState( JobState.NORMAL );
 
     return job;
+  }
+
+  /** CWBA-701: the job being replaced by the edit running on this thread, if any. */
+  private static final ThreadLocal<JobKey> REPLACING = new ThreadLocal<>();
+  private static final ThreadLocal<Boolean> REPLACED_IN_PLACE = new ThreadLocal<>();
+
+  /** Creates a schedule's new version; for {@link #replacing}. */
+  public interface Replacement<T> {
+    T create() throws Exception;
+  }
+
+  public void setEditLock( ScheduleEditLock editLock ) {
+    this.editLock = editLock;
+  }
+
+  ScheduleEditLock getEditLock() {
+    return editLock;
+  }
+
+  /**
+   * CWBA-701: changes the schedule {@code oldJobId}. {@code create} makes the new version through the usual
+   * {@code createJob} path; when it keeps the name and owner, that stores it in place under the old id (job data and
+   * trigger replaced, no copy at any moment), otherwise the old schedule is removed after the new one is stored. All
+   * of it happens under the {@link ScheduleEditLock}, so edits on different servers take turns.
+   *
+   * @throws ScheduleGoneException when the schedule no longer exists (removed, or replaced by another edit)
+   */
+  public <T> T replacing( String oldJobId, Replacement<T> create ) throws Exception {
+    JobKey oldKey = new JobKey( oldJobId, QuartzJobKey.parse( oldJobId ).getUserName() );
+    try ( ScheduleEditLock.Held held = editLock.lock() ) {
+      if ( getJobDetail( oldKey ) == null ) {
+        throw new ScheduleGoneException( oldJobId );
+      }
+      REPLACING.set( oldKey );
+      REPLACED_IN_PLACE.remove();
+      T created = create.create();
+      if ( !Boolean.TRUE.equals( REPLACED_IN_PLACE.get() ) ) {
+        removeJob( oldJobId );
+      }
+      return created;
+    } finally {
+      REPLACING.remove();
+      REPLACED_IN_PLACE.remove();
+    }
+  }
+
+  /** Replaces a job's data and its trigger, keeping its key: what an edit that keeps the name and owner does. */
+  private void replaceInPlace( Scheduler scheduler, JobDetail jobDetail, MutableTrigger trigger, boolean hasCalendar )
+    throws org.quartz.SchedulerException {
+    trigger.setJobKey( jobDetail.getKey() );
+    scheduler.addJob( jobDetail, true, true );
+    if ( scheduler.rescheduleJob( trigger.getKey(), trigger ) == null ) {
+      scheduler.scheduleJob( trigger );
+    }
+    if ( !hasCalendar ) {
+      // a cron schedule edited into a simple one leaves its calendar behind otherwise
+      scheduler.deleteCalendar( jobDetail.getKey().getName() );
+    }
   }
 
   @Override
@@ -758,9 +869,23 @@ public class QuartzScheduler implements IScheduler {
    * {@inheritDoc}
    */
   public void removeJob( String jobId ) throws SchedulerException {
+    try ( ScheduleEditLock.Held held = editLock.lock() ) {
+      removeJobLocked( jobId );
+    } catch ( java.sql.SQLException e ) {
+      throw new SchedulerException( e );
+    }
+  }
+
+  private void removeJobLocked( String jobId ) throws SchedulerException {
     try {
       Scheduler scheduler = getQuartzScheduler();
-      scheduler.deleteJob( new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() ) );
+      JobKey key = new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() );
+      scheduler.deleteJob( key );
+      forgetLastFailure( key );
+      RunQueue queue = RunQueue.active();
+      if ( queue != null ) {
+        queue.dropQueued( key ); // CWBA-612: its runs waiting in the queue go with it
+      }
     } catch ( org.quartz.SchedulerException e ) {
       throw new SchedulerException( Messages.getInstance()
         .getString( "QuartzScheduler.ERROR_0005_FAILED_TO_PAUSE_JOBS" ), e ); //$NON-NLS-1$

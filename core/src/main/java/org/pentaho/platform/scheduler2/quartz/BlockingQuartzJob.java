@@ -147,4 +147,20 @@ public class BlockingQuartzJob implements Job {
         null ); //$NON-NLS-1$
     }
   }
+
+  /**
+   * CWBA-698: with a schedule store shared by several servers, the audit value names the server that ran the job
+   * ({@code server=<Quartz instance id>}); otherwise {@code null}, as before.
+   */
+  static String serverForAudit( JobExecutionContext context ) {
+    try {
+      org.quartz.Scheduler scheduler = context.getScheduler();
+      if ( scheduler != null && scheduler.getMetaData().isJobStoreClustered() ) {
+        return "server=" + scheduler.getSchedulerInstanceId();
+      }
+    } catch ( Exception e ) {
+      // no server in the audit line
+    }
+    return null;
+  }
 }

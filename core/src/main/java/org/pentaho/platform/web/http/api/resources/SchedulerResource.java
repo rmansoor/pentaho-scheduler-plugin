@@ -49,6 +49,28 @@ import org.apache.commons.logging.LogFactory;
 import org.codehaus.enunciate.Facet;
 import org.codehaus.enunciate.jaxrs.ResponseCode;
 import org.codehaus.enunciate.jaxrs.StatusCodes;
+import org.pentaho.platform.api.engine.IAuthorizationPolicy;
+import org.pentaho.platform.api.scheduler2.IScheduler;
+import org.pentaho.platform.api.scheduler2.LastFailure;
+import org.pentaho.platform.api.scheduler2.LastSkipped;
+import org.pentaho.platform.engine.core.system.PentahoSessionHolder;
+import org.pentaho.platform.scheduler2.quartz.LastRunFailures;
+import org.pentaho.platform.scheduler2.quartz.QuartzScheduler;
+import org.pentaho.platform.scheduler2.quartz.SharedStoreStatus;
+import org.pentaho.platform.security.policy.rolebased.actions.AdministerSecurityAction;
+import org.quartz.JobKey;
+import jakarta.ws.rs.PathParam;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.core.Context;
+import org.pentaho.platform.api.engine.IPentahoSession;
+import org.pentaho.platform.web.http.api.resources.services.RunNow;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import java.util.Collection;
+import java.util.ArrayList;
+import java.util.Map;
 import org.pentaho.commons.util.repository.exception.PermissionDeniedException;
 import org.pentaho.platform.api.engine.IAuthorizationPolicy;
 import org.pentaho.platform.api.repository2.unified.UnifiedRepositoryException;
@@ -209,12 +231,31 @@ public class SchedulerResource implements ISchedulerResource {
   public Response updateJob( JobScheduleRequest scheduleRequest ) {
     try {
       return buildPlainTextOkResponse( schedulerService.updateJob( scheduleRequest ).getJobId() );
+    } catch ( ScheduleGoneException e ) {
+      // CWBA-701: removed, or changed meanwhile (here or on another server sharing the store)
+      return jsonError( Response.Status.CONFLICT, "SCHEDULE_GONE", e.getMessage() );
     } catch ( SchedulerException | IOException e ) {
-      return buildServerErrorResponse( getErrorMessage( e ) );
+      return jsonError( INTERNAL_SERVER_ERROR, "SCHEDULE_NOT_UPDATED", getErrorMessage( e ) );
     } catch ( SecurityException e ) {
       return buildStatusResponse( UNAUTHORIZED );
     } catch ( IllegalAccessException e ) {
       return buildStatusResponse( FORBIDDEN );
+    } catch ( IllegalArgumentException e ) {
+      // a request the service can't use (was an HTML error page)
+      return jsonError( BAD_REQUEST, "INVALID_SCHEDULE", e.getMessage() );
+    }
+  }
+
+  /** CWBA-701: an error as JSON, {@code {"code": ..., "message": ...}}, instead of the container's HTML page. */
+  protected Response jsonError( Response.Status status, String code, String message ) {
+    Map<String, String> body = new LinkedHashMap<>();
+    body.put( "code", code );
+    body.put( "message", message == null ? "" : message );
+    try {
+      return Response.status( status ).type( MediaType.APPLICATION_JSON )
+        .entity( new ObjectMapper().writeValueAsString( body ) ).build();
+    } catch ( JsonProcessingException e ) {
+      return Response.status( status ).type( MediaType.TEXT_PLAIN ).entity( code ).build();
     } catch ( IllegalArgumentException e ) {
       // CWBA-701: was an HTML error page
       return jsonError( BAD_REQUEST, "INVALID_SCHEDULE", e.getMessage() );

@@ -107,6 +107,7 @@ public class DefaultSchedulerService implements ISchedulerService {
     LOGGER.debug( "Creating job with schedule " + trigger.toString() );
     try {
       IScheduler scheduler = getScheduler2();
+      checkOwnJob( scheduler, jobId );
       Map<String, Object> properJobParams = toProperMap( jobParams );
       scheduler.updateJob( jobId, properJobParams, trigger );
     } catch ( SchedulerException e ) {
@@ -148,6 +149,7 @@ public class DefaultSchedulerService implements ISchedulerService {
    */
   public void pauseJob( String jobId ) throws SchedulerException {
     IScheduler scheduler = getScheduler2();
+    checkOwnJob( scheduler, jobId );
     scheduler.pauseJob( jobId );
   }
 
@@ -169,6 +171,7 @@ public class DefaultSchedulerService implements ISchedulerService {
    */
   public void removeJob( String jobId ) throws SchedulerException {
     IScheduler scheduler = getScheduler2();
+    checkOwnJob( scheduler, jobId );
     scheduler.removeJob( jobId );
   }
 
@@ -177,7 +180,12 @@ public class DefaultSchedulerService implements ISchedulerService {
    */
   public void start() throws SchedulerException {
     IScheduler scheduler = getScheduler2();
-    scheduler.start();
+    // CWBA-397: same rule as pause()
+    if ( canStopScheduler() ) {
+      scheduler.start();
+    } else {
+      throw new SchedulerException( "Operation not allowed" );
+    }
   }
 
   /**
@@ -185,6 +193,7 @@ public class DefaultSchedulerService implements ISchedulerService {
    */
   public void resumeJob( String jobId ) throws SchedulerException {
     IScheduler scheduler = getScheduler2();
+    checkOwnJob( scheduler, jobId );
     scheduler.resumeJob( jobId );
   }
 

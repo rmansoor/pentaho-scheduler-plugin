@@ -14,9 +14,24 @@
 
   <properties>
     <jackson.version>2.18.13</jackson.version>
+    <!-- CWBA-601: identifies this build to the other servers sharing a schedule store -->
+    <maven.build.timestamp.format>yyyyMMddHHmmss</maven.build.timestamp.format>
+    <helix.scheduler.build>${maven.build.timestamp}</helix.scheduler.build>
   </properties>
 
   <dependencies>
+    <dependency>
+      <groupId>com.h2database</groupId>
+      <artifactId>h2</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- CWBA-613: reading a copy of a server's own schedule store (HSQLDB) in RealStoreConversionCheck -->
+    <dependency>
+      <groupId>org.hsqldb</groupId>
+      <artifactId>hsqldb</artifactId>
+      <version>2.7.4</version>
+      <scope>test</scope>
+    </dependency>
     <!-- the parent pom manages jackson-core and jackson-annotations at an older version; databind needs these -->
     <dependency>
       <groupId>com.fasterxml.jackson.core</groupId>
@@ -213,7 +228,8 @@
       <groupId>jakarta.servlet</groupId>
       <artifactId>jakarta.servlet-api</artifactId>
       <version>${jakarta.servlet.version}</version>
-      <scope>test</scope>
+      <!-- the server's own; the run-now endpoint (CWBA-614) audits the client's address -->
+      <scope>provided</scope>
     </dependency>
     <!-- helix-10.1: a jakarta.ws.rs RuntimeDelegate for tests that build Response objects -->
     <dependency>
@@ -252,6 +268,36 @@
       <artifactId>pentaho-platform-extensions</artifactId>
       <version>${platform.version}</version>
       <scope>compile</scope>
+      <!-- [helix] Dependencies of the platform that the scheduler does not use and that no registry our CI reads has:
+           Sun JAI and the SAP / LucidDB drivers (proprietary, left out of the registry on purpose) and
+           helix-security-web (not published). The server ships them itself; this plugin's zip takes only its own
+           jar and Quartz, so leaving them out changes nothing in what is built. -->
+      <exclusions>
+        <exclusion>
+          <groupId>com.sun</groupId>
+          <artifactId>jai_codec</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>com.sun</groupId>
+          <artifactId>jai_core</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>com.sap</groupId>
+          <artifactId>sapdbc</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>ascsapjco3wrp</groupId>
+          <artifactId>ascsapjco3wrp</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>luciddb</groupId>
+          <artifactId>LucidDbClient-minimal</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>pentaho</groupId>
+          <artifactId>helix-security-web</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
     <!-- endregion -->
     <dependency>
@@ -262,6 +308,15 @@
     </dependency>
   </dependencies>
   <build>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+      </resource>
+      <resource>
+        <directory>src/main/resources-filtered</directory>
+        <filtering>true</filtering>
+      </resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>com.mycila</groupId>

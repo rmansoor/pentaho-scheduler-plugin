@@ -43,9 +43,13 @@ import org.pentaho.platform.api.scheduler2.Job;
 import org.pentaho.platform.api.scheduler2.SchedulerException;
 import org.pentaho.platform.engine.core.system.PentahoSessionHolder;
 import org.pentaho.platform.engine.core.system.PentahoSystem;
+import org.pentaho.platform.scheduler2.quartz.RunNowKeys;
 import org.pentaho.platform.engine.security.SecurityHelper;
 import org.pentaho.platform.api.repository2.unified.webservices.RepositoryFileDto;
 import org.pentaho.platform.scheduler2.blockout.BlockoutAction;
+import org.pentaho.platform.scheduler2.quartz.ClusterPause;
+import org.pentaho.platform.scheduler2.quartz.QuartzScheduler;
+import org.pentaho.platform.scheduler2.quartz.ScheduleGoneException;
 import org.pentaho.platform.api.scheduler2.JobState;
 import org.pentaho.platform.security.policy.rolebased.actions.AdministerSecurityAction;
 import org.pentaho.platform.security.policy.rolebased.actions.SchedulerAction;
@@ -651,11 +655,69 @@ public class SchedulerService implements ISchedulerServicePlugin {
     return canAdminister( null );
   }
 
+  /** True when this request signed in with an access token that carries scopes (helix-sso, CWBA-614). */
+  protected boolean signedInWithScopedToken() {
+    org.springframework.security.core.Authentication auth =
+      org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+    return auth != null && auth.getDetails() instanceof Map<?, ?> details
+      && details.get( "helix.sso.scopes" ) instanceof java.util.Collection<?> scopes && !scopes.isEmpty();
+  }
+
+  /** With a shared schedule store, its pause for all servers; {@code null} otherwise. */
+  protected ClusterPause clusterPause() {
+    IScheduler scheduler = getScheduler();
+    return scheduler instanceof QuartzScheduler ? ( (QuartzScheduler) scheduler ).getClusterPause() : null;
+  }
+
+  private void setClusterPaused( ClusterPause pause, boolean paused ) throws SchedulerException {
+    try {
+      pause.setPaused( paused, getSession().getName() );
+    } catch ( java.sql.SQLException e ) {
+      throw new SchedulerException( e );
+    }
+  }
+
   protected Boolean canAdminister( IPentahoSession session ) {
     if ( getPolicy().isAllowed( AdministerSecurityAction.NAME ) ) {
       return true;
     }
     return false;
+  }
+
+  /** Whether the caller may administer security, and so run anybody's schedule now (CWBA-614). */
+  @Override
+  public boolean administersSecurity() {
+    return canAdminister();
+  }
+
+  private static volatile RunNow runNow;
+
+  /**
+   * CWBA-614: runs a schedule now for {@code POST /jobs/run-now}. {@link RunNow} decides who may; one per server, so
+   * the per-person rate counts every request.
+   */
+  @Override
+  public RunNow.Outcome runNow( RunNow.Caller caller, String jobId, String idempotencyKey ) {
+    RunNow r = runNow;
+    if ( r == null ) {
+      synchronized ( SchedulerService.class ) {
+        if ( runNow == null ) {
+          runNow = new RunNow( new RunNow.Jobs() {
+            @Override
+            public IJob find( String id ) throws Exception {
+              return PentahoSystem.get( IScheduler.class, "IScheduler2", null ).getJob( id );
+            }
+
+            @Override
+            public void start( String id ) throws Exception {
+              PentahoSystem.get( IScheduler.class, "IScheduler2", null ).triggerNow( id );
+            }
+          }, RunNowKeys::active, new RunNowAudit(), RunNow::perMinuteSetting, System::currentTimeMillis );
+        }
+        r = runNow;
+      }
+    }
+    return r.run( caller, jobId, idempotencyKey );
   }
 
   protected String resolveActionId( final String inputFile ) {

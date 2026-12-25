@@ -109,3 +109,14 @@ public interface ISchedulerServicePlugin {
 
   IScheduler getScheduler();
 }
+
+
+  /** CWBA-614: runs a schedule now for {@code POST /jobs/run-now}; see {@link RunNow}. */
+  default RunNow.Outcome runNow( RunNow.Caller caller, String jobId, String idempotencyKey ) {
+    throw new UnsupportedOperationException( "runNow" );
+  }
+
+  /** Whether the caller may administer security. */
+  default boolean administersSecurity() {
+    return false;
+  }

@@ -430,35 +430,45 @@ public class SchedulerServiceTest {
 
   @Test
   public void testStart() throws SchedulerException {
-    doReturn( true ).when( schedulerService.policy ).isAllowed( SchedulerAction.NAME );
-
+    doReturn( true ).when( schedulerService.policy ).isAllowed( AdministerSecurityAction.NAME );
     doNothing().when( schedulerService.scheduler ).start();
-
     doReturn( IScheduler.SchedulerStatus.RUNNING ).when( schedulerService.scheduler ).getStatus();
 
-    //Test 1
-    String state = schedulerService.start();
 
-    assertEquals( "RUNNING", state );
+    assertEquals( "RUNNING", schedulerService.start() );
 
-    //Test 2
-    doReturn( IScheduler.SchedulerStatus.STOPPED ).when( schedulerService.scheduler ).getStatus();
-    doReturn( false ).when( schedulerService.policy ).isAllowed( SchedulerAction.NAME );
-
-    state = schedulerService.start();
-
-    assertEquals( "STOPPED", state );
-
-    verify( schedulerService.policy, times( 2 ) ).isAllowed( SchedulerAction.NAME );
     verify( schedulerService.scheduler, times( 1 ) ).start();
-    verify( schedulerService.scheduler, times( 2 ) ).getStatus();
+    verify( schedulerService.scheduler, times( 1 ) ).getStatus();
+  }
+
+  /** CWBA-397: Schedule Content alone (a Power User) may not start, pause or shut down the scheduler. */
+  @Test
+  public void testStartPauseShutdownRefusedWithoutAdminister() throws SchedulerException {
+    // a Power User: Schedule Content, which is never asked for here
+    Mockito.lenient().doReturn( true ).when( schedulerService.policy ).isAllowed( SchedulerAction.NAME );
+    doReturn( false ).when( schedulerService.policy ).isAllowed( AdministerSecurityAction.NAME );
+
+    for ( java.util.concurrent.Callable<String> call : java.util.List.<java.util.concurrent.Callable<String>>of(
+      schedulerService::start, schedulerService::pause, schedulerService::shutdown ) ) {
+      try {
+        call.call();
+        fail();
+      } catch ( SecurityException e ) {
+        // expected
+      } catch ( Exception e ) {
+        fail( e.toString() );
+      }
+    }
+
+    verify( schedulerService.scheduler, times( 0 ) ).start();
+    verify( schedulerService.scheduler, times( 0 ) ).pause();
+    verify( schedulerService.scheduler, times( 0 ) ).shutdown();
   }
 
 
   @Test
   public void testStartException() throws SchedulerException {
-    doReturn( true ).when( schedulerService.policy ).isAllowed( SchedulerAction.NAME );
-
+    doReturn( true ).when( schedulerService.policy ).isAllowed( AdministerSecurityAction.NAME );
     doThrow( new SchedulerException( "" ) ).when( schedulerService.scheduler ).start();
 
     try {
@@ -582,34 +592,23 @@ public class SchedulerServiceTest {
 
   @Test
   public void testShutdown() throws SchedulerException {
-    doReturn( true ).when( schedulerService.policy ).isAllowed( SchedulerAction.NAME );
+    doReturn( true ).when( schedulerService.policy ).isAllowed( AdministerSecurityAction.NAME );
 
     doNothing().when( schedulerService.scheduler ).shutdown();
 
     doReturn( IScheduler.SchedulerStatus.STOPPED ).when( schedulerService.scheduler ).getStatus();
 
-    //Test 1
-    String state = schedulerService.shutdown();
 
-    assertEquals( "STOPPED", state );
+    assertEquals( "STOPPED", schedulerService.shutdown() );
 
-    //Test 2
-    doReturn( IScheduler.SchedulerStatus.RUNNING ).when( schedulerService.scheduler ).getStatus();
-    doReturn( false ).when( schedulerService.policy ).isAllowed( SchedulerAction.NAME );
-
-    state = schedulerService.shutdown();
-
-    assertEquals( "RUNNING", state );
-
-    verify( schedulerService.policy, times( 2 ) ).isAllowed( SchedulerAction.NAME );
     verify( schedulerService.scheduler, times( 1 ) ).shutdown();
-    verify( schedulerService.scheduler, times( 2 ) ).getStatus();
+    verify( schedulerService.scheduler, times( 1 ) ).getStatus();
   }
 
 
   @Test
   public void testShutdownException() throws SchedulerException {
-    doReturn( true ).when( schedulerService.policy ).isAllowed( SchedulerAction.NAME );
+    doReturn( true ).when( schedulerService.policy ).isAllowed( AdministerSecurityAction.NAME );
 
     doThrow( new SchedulerException( "" ) ).when( schedulerService.scheduler ).shutdown();
 
