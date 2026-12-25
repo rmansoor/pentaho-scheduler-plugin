@@ -14,7 +14,7 @@
  * See the GNU Lesser General Public License for more details.
  *
  *
- * Copyright (c) 2002-2023 Hitachi Vantara. All rights reserved.
+ * Copyright (c) 2002-2024 Hitachi Vantara. All rights reserved.
  *
  */
 
@@ -43,9 +43,13 @@ import org.pentaho.platform.api.scheduler2.Job;
 import org.pentaho.platform.api.scheduler2.SchedulerException;
 import org.pentaho.platform.engine.core.system.PentahoSessionHolder;
 import org.pentaho.platform.engine.core.system.PentahoSystem;
+import org.pentaho.platform.scheduler2.quartz.RunNowKeys;
 import org.pentaho.platform.engine.security.SecurityHelper;
 import org.pentaho.platform.api.repository2.unified.webservices.RepositoryFileDto;
 import org.pentaho.platform.scheduler2.blockout.BlockoutAction;
+import org.pentaho.platform.scheduler2.quartz.ClusterPause;
+import org.pentaho.platform.scheduler2.quartz.QuartzScheduler;
+import org.pentaho.platform.scheduler2.quartz.ScheduleGoneException;
 import org.pentaho.platform.api.scheduler2.JobState;
 import org.pentaho.platform.security.policy.rolebased.actions.AdministerSecurityAction;
 import org.pentaho.platform.security.policy.rolebased.actions.SchedulerAction;
@@ -99,6 +103,13 @@ public class SchedulerService implements ISchedulerServicePlugin {
       throw new SecurityException();
     }
 
+    // CWBA-404: a request that names no owner (an imported schedule, a script) is owned by the caller, as the
+    // scheduler already does for the job itself; before, the output path check failed on the missing owner.
+    if ( !hasActionUser( scheduleRequest ) ) {
+      addJobScheduleParam( scheduleRequest,
+        getJobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, getSession().getName() ) );
+    }
+
     boolean hasInputFile = !StringUtils.isEmpty( scheduleRequest.getInputFile() );
     RepositoryFile file = null;
     if ( hasInputFile ) {
@@ -145,7 +156,7 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
     IJobTrigger jobTrigger = SchedulerResourceUtil.convertScheduleRequestToJobTrigger( scheduleRequest, scheduler );
 
-    HashMap<String, Serializable> parameterMap = new HashMap<>();
+    HashMap<String, Object> parameterMap = new HashMap<>();
 
     List<IJobScheduleParam> parameters = (ArrayList<IJobScheduleParam>)(ArrayList<?>) scheduleRequest.getJobParameters();
     for ( IJobScheduleParam param : parameters ) {
@@ -219,8 +230,8 @@ public class SchedulerService implements ISchedulerServicePlugin {
    * @return
    * @throws SchedulerException
    */
-  protected IJob schedulerCreateJob( String jobName, String action, Map<String, Serializable> jobParams,
-                        IJobTrigger trigger, final String inputFilePath, final String outputFilePath,
+  protected IJob schedulerCreateJob( String jobName, String action, Map<String, Object> jobParams,
+                                     IJobTrigger trigger, final String inputFilePath, final String outputFilePath,
                                      JobScheduleRequest jobScheduleRequest ) throws SchedulerException {
     return getScheduler().createJob( jobName, action, jobParams, trigger,
       createIBackgroundExecutionStreamProvider( inputFilePath, outputFilePath, jobScheduleRequest ) );
@@ -258,7 +269,23 @@ public class SchedulerService implements ISchedulerServicePlugin {
     if ( job != null ) {
       scheduleRequest.getJobParameters()
         .add( new JobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, job.getUserName() ) );
+    } else if ( getScheduler() instanceof QuartzScheduler ) {
+      // CWBA-701: removed, or replaced by an edit on this or another server
+      throw new ScheduleGoneException( scheduleRequest.getJobId() );
     }
+
+    if ( getScheduler() instanceof QuartzScheduler ) {
+      // CWBA-701: in place when the name and owner stay, and one edit at a time across all servers
+      try {
+        return ( (QuartzScheduler) getScheduler() ).replacing( scheduleRequest.getJobId(),
+          () -> createJob( scheduleRequest ) );
+      } catch ( IllegalAccessException | IOException | SchedulerException | RuntimeException e ) {
+        throw e;
+      } catch ( Exception e ) {
+        throw new SchedulerException( e );
+      }
+    }
+
     Job newJob = createJob( scheduleRequest );
     removeJob( scheduleRequest.getJobId() );
     return newJob;
@@ -267,12 +294,10 @@ public class SchedulerService implements ISchedulerServicePlugin {
   @Override
   public Job triggerNow( String jobId ) throws SchedulerException {
     Job job = (Job) getScheduler().getJob( jobId );
-    if ( getPolicy().isAllowed( SchedulerAction.NAME ) ) {
+    // the owner, or someone allowed to administer security: being allowed to schedule isn't enough to run another
+    // person's schedule
+    if ( job != null && ( getSession().getName().equals( job.getUserName() ) || canAdminister() ) ) {
       getScheduler().triggerNow( jobId );
-    } else {
-      if ( getSession().getName().equals( job.getUserName() ) ) {
-        getScheduler().triggerNow( jobId );
-      }
     }
     // udpate job state
     job = (Job) getScheduler().getJob( jobId );
@@ -365,7 +390,13 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
   @Override
   public String start() throws SchedulerException {
-    if ( getPolicy().isAllowed( SchedulerAction.NAME ) ) {
+    // CWBA-397: starting, pausing or shutting down the scheduler is an administrator's action
+    requireAdministrator();
+    ClusterPause pause = clusterPause();
+    if ( pause != null ) {
+      // CWBA-604: resumes every server sharing the schedule store
+      setClusterPaused( pause, false );
+    } else {
       getScheduler().start();
     }
     return getScheduler().getStatus().name();
@@ -373,7 +404,12 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
   @Override
   public String pause() throws SchedulerException {
-    if ( getPolicy().isAllowed( SchedulerAction.NAME ) ) {
+    requireAdministrator();
+    ClusterPause pause = clusterPause();
+    if ( pause != null ) {
+      // CWBA-604: pauses every server sharing the schedule store
+      setClusterPaused( pause, true );
+    } else {
       getScheduler().pause();
     }
     return getScheduler().getStatus().name();
@@ -381,10 +417,19 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
   @Override
   public String shutdown() throws SchedulerException {
-    if ( getPolicy().isAllowed( SchedulerAction.NAME ) ) {
-      getScheduler().shutdown();
-    }
+    requireAdministrator();
+    getScheduler().shutdown();
     return getScheduler().getStatus().name();
+  }
+
+  /**
+   * CWBA-397: refuses callers without Administer Security. Before, a user with Schedule Content could pause, start or
+   * shut down a single server's scheduler, and others got a quiet 200 with the unchanged state.
+   */
+  protected void requireAdministrator() {
+    if ( !canAdminister() ) {
+      throw new SecurityException( "Only administrators can start, pause or shut down the scheduler" );
+    }
   }
 
   @Override
@@ -425,8 +470,9 @@ public class SchedulerService implements ISchedulerServicePlugin {
     }
     if ( canAdminister() || getSession().getName().equals( job.getUserName() ) ) {
       for ( String key : job.getJobParams().keySet() ) {
-        Serializable value = job.getJobParams().get( key );
-        if ( value != null && value.getClass() != null && value.getClass().isArray() ) {
+        Serializable value = (Serializable) job.getJobParams().get( key );
+
+        if ( value != null && value.getClass().isArray() ) {
           String[] sa = ( new String[ 0 ] ).getClass().cast( value );
           ArrayList<String> list = new ArrayList<>();
           for ( int i = 0; i < sa.length; i++ ) {
@@ -474,6 +520,19 @@ public class SchedulerService implements ISchedulerServicePlugin {
       return createJob( jobScheduleRequest );
     }
     throw new IllegalAccessException();
+  }
+
+  /** CWBA-404: whether the request names a non-blank owner. */
+  /** helix-10.1: sets a job parameter, replacing any parameter of the same name (for example a blank owner). */
+  protected void addJobScheduleParam( JobScheduleRequest scheduleRequest, JobScheduleParam param ) {
+    scheduleRequest.getJobParameters().removeIf( p -> param.getName().equals( p.getName() ) );
+    scheduleRequest.getJobParameters().add( param );
+  }
+
+  static boolean hasActionUser( JobScheduleRequest scheduleRequest ) {
+    return scheduleRequest.getJobParameters() != null && scheduleRequest.getJobParameters().stream()
+      .anyMatch( p -> IScheduler.RESERVEDMAPKEY_ACTIONUSER.equals( p.getName() )
+        && p.getValue() instanceof String && !( (String) p.getValue() ).trim().isEmpty() );
   }
 
   protected JobScheduleParam getJobScheduleParam( String name, String value ) {
@@ -598,8 +657,8 @@ public class SchedulerService implements ISchedulerServicePlugin {
     return SchedulerResourceUtil.isPdiFile( file );
   }
 
-  protected HashMap<String, Serializable> handlePDIScheduling( RepositoryFile file,
-                                                               HashMap<String, Serializable> parameterMap,
+  protected HashMap<String, Object> handlePDIScheduling( RepositoryFile file,
+                                                               HashMap<String, Object> parameterMap,
                                                                Map<String, String> pdiParameters ) {
     return SchedulerResourceUtil.handlePDIScheduling( file, parameterMap, pdiParameters );
   }
@@ -632,14 +691,16 @@ public class SchedulerService implements ISchedulerServicePlugin {
     final String principalName = session.getName(); // this authentication wasn't matching with the job user name,
     // changed to get name via the current session
     final Boolean canAdminister = canAdminister( session );
+    // a token made for an external scheduler (CWBA-614) lists its user's own schedules only
+    final boolean scoped = signedInWithScopedToken();
 
     List<IJob> jobs = getScheduler().getJobs( new IJobFilter() {
       @Override
       public boolean accept( IJob job ) {
-        if ( canAdminister ) {
+        if ( !scoped && canAdminister ) {
           return !IBlockoutManager.BLOCK_OUT_JOB_NAME.equals( job.getJobName() );
         }
-        return principalName.equals( ( (Job) job).getUserName() );
+        return principalName.equals( job.getUserName() );
       }
     } );
 
@@ -650,11 +711,69 @@ public class SchedulerService implements ISchedulerServicePlugin {
     return canAdminister( null );
   }
 
+  /** True when this request signed in with an access token that carries scopes (helix-sso, CWBA-614). */
+  protected boolean signedInWithScopedToken() {
+    org.springframework.security.core.Authentication auth =
+      org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+    return auth != null && auth.getDetails() instanceof Map<?, ?> details
+      && details.get( "helix.sso.scopes" ) instanceof java.util.Collection<?> scopes && !scopes.isEmpty();
+  }
+
+  /** With a shared schedule store, its pause for all servers; {@code null} otherwise. */
+  protected ClusterPause clusterPause() {
+    IScheduler scheduler = getScheduler();
+    return scheduler instanceof QuartzScheduler ? ( (QuartzScheduler) scheduler ).getClusterPause() : null;
+  }
+
+  private void setClusterPaused( ClusterPause pause, boolean paused ) throws SchedulerException {
+    try {
+      pause.setPaused( paused, getSession().getName() );
+    } catch ( java.sql.SQLException e ) {
+      throw new SchedulerException( e );
+    }
+  }
+
   protected Boolean canAdminister( IPentahoSession session ) {
     if ( getPolicy().isAllowed( AdministerSecurityAction.NAME ) ) {
       return true;
     }
     return false;
+  }
+
+  /** Whether the caller may administer security, and so run anybody's schedule now (CWBA-614). */
+  @Override
+  public boolean administersSecurity() {
+    return canAdminister();
+  }
+
+  private static volatile RunNow runNow;
+
+  /**
+   * CWBA-614: runs a schedule now for {@code POST /jobs/run-now}. {@link RunNow} decides who may; one per server, so
+   * the per-person rate counts every request.
+   */
+  @Override
+  public RunNow.Outcome runNow( RunNow.Caller caller, String jobId, String idempotencyKey ) {
+    RunNow r = runNow;
+    if ( r == null ) {
+      synchronized ( SchedulerService.class ) {
+        if ( runNow == null ) {
+          runNow = new RunNow( new RunNow.Jobs() {
+            @Override
+            public IJob find( String id ) throws Exception {
+              return PentahoSystem.get( IScheduler.class, "IScheduler2", null ).getJob( id );
+            }
+
+            @Override
+            public void start( String id ) throws Exception {
+              PentahoSystem.get( IScheduler.class, "IScheduler2", null ).triggerNow( id );
+            }
+          }, RunNowKeys::active, new RunNowAudit(), RunNow::perMinuteSetting, System::currentTimeMillis );
+        }
+        r = runNow;
+      }
+    }
+    return r.run( caller, jobId, idempotencyKey );
   }
 
   protected String resolveActionId( final String inputFile ) {

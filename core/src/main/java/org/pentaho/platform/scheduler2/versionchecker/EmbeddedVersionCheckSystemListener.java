@@ -123,7 +123,7 @@ public class EmbeddedVersionCheckSystemListener implements IPluginLifecycleListe
 
     deleteJobIfNecessary();
 
-    Map<String, Serializable> parms = new HashMap<String, Serializable>();
+    Map<String, Object> parms = new HashMap<String, Object>();
     parms.put( VersionCheckerAction.VERSION_REQUEST_FLAGS, new Integer( versionRequestFlags ) );
     JobTrigger trigger = new SimpleJobTrigger( new Date(), null, -1, repeatSeconds );
     scheduler.createJob( EmbeddedVersionCheckSystemListener.VERSION_CHECK_JOBNAME, "versionchecker", parms,

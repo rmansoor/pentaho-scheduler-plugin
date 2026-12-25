@@ -14,7 +14,7 @@
  * See the GNU Lesser General Public License for more details.
  *
  *
- * Copyright (c) 2002-2018 Hitachi Vantara. All rights reserved.
+ * Copyright (c) 2002-2024 Hitachi Vantara. All rights reserved.
  *
  */
 
@@ -105,7 +105,7 @@ public class ActionAdapterQuartzJob implements Job {
    */
   @Deprecated
   protected void invokeAction( final IAction actionBean, final String actionUser, final JobExecutionContext context,
-                               final Map<String, Serializable> params ) throws Exception {
+                               final Map<String, Object> params ) throws Exception {
 
     final JobDataMap jobDataMap = context.getMergedJobDataMap();
     final String actionClass = jobDataMap.getString( QuartzScheduler.RESERVEDMAPKEY_ACTIONCLASS );
@@ -114,14 +114,57 @@ public class ActionAdapterQuartzJob implements Job {
     invokeAction( actionClass, actionId, actionUser, context, params );
   }
 
-  private static Map<String, Serializable> getSerializableMap( final Map<String, Serializable> originalMap ) {
-    final Map<String, Serializable> serializableMap = new HashMap<>( );
+  /**
+   * Puts a limited run in the run queue (CWBA-612) instead of running it here.
+   *
+   * @return true when it went in, or was dropped as an old put-back run its schedule has run past; then it doesn't run
+   *         here
+   */
+  static boolean queue( Object actionBean, String actionUser, Map<String, Object> params, JobExecutionContext context ) {
+    RunQueue queue = RunQueue.active();
+    if ( queue == null || actionUser == null || actionUser.isEmpty() || !PerPersonRuns.limited( actionBean ) ) {
+      return false;
+    }
+    if ( PerPersonRuns.supersededRetry( params ) ) {
+      // a run CWBA-482 put back, whose schedule has run since: the newer run replaced it
+      context.put( PerPersonRuns.DEFERRED, Boolean.TRUE );
+      return true;
+    }
+    if ( !queue.enqueue( context, actionUser ) ) {
+      return false;
+    }
+    context.put( PerPersonRuns.DEFERRED, Boolean.TRUE );
+    context.put( RunQueue.WENT_IN, Boolean.TRUE );
+    return true;
+  }
 
-    final Iterator<Map.Entry<String, Serializable>> iter = originalMap.entrySet().iterator();
+  /**
+   * CWBA-607: the due time of this run, in milliseconds, for the action only; for a run Quartz runs again after its
+   * server died, the original due time. A pipeline handed to the run service names its run by schedule and due time, so
+   * the same due time can't start a second run. Never stored with the schedule.
+   */
+  public static final String DUE_TIME = "ActionAdapterQuartzJob-DueTime";
+
+  static Map<String, Object> invokeParams( final Map<String, Object> params, final JobExecutionContext context ) {
+    Map<String, Object> out = getSerializableMap( params );
+    long due = RunJournal.dueTime( context );
+    if ( due > 0 ) {
+      out.put( DUE_TIME, String.valueOf( due ) );
+    } else {
+      out.remove( DUE_TIME );
+    }
+    return out;
+  }
+
+  private static Map<String, Object> getSerializableMap( final Map<String, Object> originalMap ) {
+    //This map is no longer serializeable
+    final Map<String, Object> serializableMap = new HashMap<>( );
+
+    final Iterator<Map.Entry<String, Object>> iter = originalMap.entrySet().iterator();
     while ( iter.hasNext() ) {
-      final Map.Entry<String, Serializable> entry = iter.next();
+      final Map.Entry<String, Object> entry = iter.next();
       final String key = entry.getKey();
-      final Serializable value = entry.getValue();
+      final Object value = entry.getValue();
       if ( value instanceof MapParamValue ) {
         serializableMap.put( key, new HashMap<String, Serializable>( (MapParamValue) value ) );
       } else if ( value instanceof ListParamValue ) {
@@ -150,7 +193,7 @@ public class ActionAdapterQuartzJob implements Job {
    * @throws Exception when the {@code IAction} cannot be invoked for some reason.
    */
   protected void invokeAction( final String actionClassName, final String actionId, final String actionUser, final
-    JobExecutionContext context, final Map<String, Serializable> params ) throws Exception {
+    JobExecutionContext context, final Map<String, Object> params ) throws Exception {
 
     final String workItemName = ActionUtil.extractName( params );
 
@@ -176,7 +219,22 @@ public class ActionAdapterQuartzJob implements Job {
     }
 
     // Invoke the action and get the status of the invocation
-    final IActionInvokeStatus status = actionInvoker.invokeAction( actionBean, actionUser, getSerializableMap( params ) );
+    final IActionInvokeStatus status;
+    // CWBA-612: Studio background runs go through the run queue: the least busy server runs them, at most N per person
+    // across all servers. A run the queue hands back runs here and now.
+    if ( context.get( RunQueue.QUEUED_RUN ) != null ) {
+      status = actionInvoker.invokeAction( actionBean, actionUser, invokeParams( params, context ) );
+    } else if ( queue( actionBean, actionUser, params, context ) ) {
+      return;
+    } else {
+      // CWBA-482, without a run queue: at most N per person on this server; over that, put back for later
+      try ( PerPersonRuns.Slot slot = PerPersonRuns.enter( actionBean, actionUser, params, context ) ) {
+        if ( !slot.runs() ) {
+          return;
+        }
+        status = actionInvoker.invokeAction( actionBean, actionUser, invokeParams( params, context ) );
+      }
+    }
 
     // Status may not be available for remote execution, which is expected
     if ( status == null ) {
@@ -191,6 +249,10 @@ public class ActionAdapterQuartzJob implements Job {
     // Some of the ktr/kjb execution failures are not thrown as exception as scheduler might try them again.
     // To resolve this, the errors are flagged. If the execution status returns false, then it throws the
     // exception
+    if ( !status.isExecutionSuccessful() || status.getThrowable() != null ) {
+      // CWBA-504: the action's own reason in plain words, for the schedule's owner (LastRunFailures)
+      context.put( LastRunFailures.REASON, FailureReasons.of( actionBean ) );
+    }
     if ( !status.isExecutionSuccessful() ) {
       // throw job exception
       throw new JobExecutionException( Messages.getInstance().getActionFailedToExecute( actionBean //$NON-NLS-1$
@@ -207,7 +269,7 @@ public class ActionAdapterQuartzJob implements Job {
     final IBackgroundExecutionStreamProvider streamProvider = sp;
 
 
-    final Map<String, Serializable> jobParams = new HashMap<String, Serializable>( params ); // shallow copy
+    final Map<String, Object> jobParams = new HashMap<>( params ); // shallow copy
 
     final IScheduler scheduler = PentahoSystem.getObjectFactory().get( IScheduler.class, "IScheduler2", null );
     if ( throwable != null ) {
@@ -222,7 +284,7 @@ public class ActionAdapterQuartzJob implements Job {
             if ( streamProvider != null ) {
               streamProvider.setStreamingAction( null ); // remove generated content
             }
-            QuartzJobKey jobKey = QuartzJobKey.parse( context.getJobDetail().getName() );
+            QuartzJobKey jobKey = QuartzJobKey.parse( context.getJobDetail().getKey().getName() );
             String jobName = jobKey.getJobName();
             jobParams.put( QuartzScheduler.RESERVEDMAPKEY_RESTART_FLAG, Boolean.TRUE );
             WorkItemLifecycleEventUtil.publish( workItemName, params, WorkItemLifecyclePhase.RESTARTED );
@@ -240,20 +302,20 @@ public class ActionAdapterQuartzJob implements Job {
     scheduler.fireJobCompleted( actionBean, actionUser, params, streamProvider );
 
     if ( requiresUpdate ) {
-      log.warn( "Output path for job: " + context.getJobDetail().getName() + " has changed. Job requires update" );
+      log.warn( "Output path for job: " + context.getJobDetail().getKey().getName() + " has changed. Job requires update" );
       try {
-        final IJobTrigger trigger = scheduler.getJob( context.getJobDetail().getName() ).getJobTrigger();
+        final IJobTrigger trigger = scheduler.getJob( context.getJobDetail().getKey().getName() ).getJobTrigger();
         final Class<IAction> iaction = (Class<IAction>) actionBean.getClass();
 
         // remove job with outdated/invalid output path
-        scheduler.removeJob( context.getJobDetail().getName() );
+        scheduler.removeJob( context.getJobDetail().getKey().getName() );
 
         // recreate the job in the context of the original creator
         SecurityHelper.getInstance().runAsUser( actionUser, new Callable<Void>() {
           @Override
           public Void call() throws Exception {
             streamProvider.setStreamingAction( null ); // remove generated content
-            QuartzJobKey jobKey = QuartzJobKey.parse( context.getJobDetail().getName() );
+            QuartzJobKey jobKey = QuartzJobKey.parse( context.getJobDetail().getKey().getName() );
             String jobName = jobKey.getJobName();
             WorkItemLifecycleEventUtil.publish( workItemName, params, WorkItemLifecyclePhase.RESTARTED );
             org.pentaho.platform.api.scheduler2.Job j =

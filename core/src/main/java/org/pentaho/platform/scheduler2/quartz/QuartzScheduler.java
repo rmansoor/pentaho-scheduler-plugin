@@ -68,14 +68,25 @@ import org.pentaho.platform.web.http.api.resources.JobScheduleRequest;
 import org.pentaho.platform.web.http.api.resources.SchedulerResource;
 import org.quartz.Calendar;
 import org.quartz.CronExpression;
+import org.quartz.CronScheduleBuilder;
 import org.quartz.CronTrigger;
+import org.quartz.JobBuilder;
 import org.quartz.JobDataMap;
+import org.quartz.ObjectAlreadyExistsException;
 import org.quartz.JobDetail;
+import org.quartz.JobKey;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerFactory;
+import org.quartz.SimpleScheduleBuilder;
 import org.quartz.SimpleTrigger;
 import org.quartz.Trigger;
+import org.quartz.TriggerBuilder;
+import org.quartz.TriggerKey;
 import org.quartz.impl.StdSchedulerFactory;
+import org.quartz.impl.matchers.GroupMatcher;
+import org.quartz.impl.triggers.CronTriggerImpl;
+import org.quartz.impl.triggers.SimpleTriggerImpl;
+import org.quartz.spi.MutableTrigger;
 
 import java.io.Serializable;
 import java.security.Principal;
@@ -90,6 +101,9 @@ import java.util.Map;
 import java.util.TimeZone;
 import java.util.UUID;
 import java.util.regex.Pattern;
+
+import static org.quartz.SimpleScheduleBuilder.simpleSchedule;
+import static org.quartz.TriggerBuilder.newTrigger;
 
 /**
  * A Quartz implementation of {@link IScheduler}
@@ -112,6 +126,8 @@ public class QuartzScheduler implements IScheduler {
 
   private static final Pattern sequencePattern = Pattern.compile( "\\d+\\-\\d+" ); //$NON-NLS-1$
 
+  /** CWBA-701: one schedule edit at a time, across all servers when the store is shared. */
+  private volatile ScheduleEditLock editLock = new ScheduleEditLock();
   private static final Pattern intervalPattern = Pattern.compile( "[\\d*]+/[\\d]+" ); //$NON-NLS-1$
 
   private static final Pattern qualifiedDayPattern = Pattern.compile( "\\d+#\\d+" ); //$NON-NLS-1$
@@ -170,7 +186,7 @@ public class QuartzScheduler implements IScheduler {
   /**
    * {@inheritDoc}
    */
-  public Job createJob( String jobName, String actionId, Map<String, Serializable> jobParams, IJobTrigger trigger )
+  public Job createJob( String jobName, String actionId, Map<String, Object> jobParams, IJobTrigger trigger )
     throws SchedulerException {
     return createJob( jobName, actionId, jobParams, trigger, null );
   }
@@ -178,7 +194,7 @@ public class QuartzScheduler implements IScheduler {
   /**
    * {@inheritDoc}
    */
-  public Job createJob( String jobName, Class<? extends IAction> action, Map<String, Serializable> jobParams,
+  public Job createJob( String jobName, Class<? extends IAction> action, Map<String, Object> jobParams,
                         IJobTrigger trigger ) throws SchedulerException {
     return createJob( jobName, action, jobParams, trigger, null );
   }
@@ -186,7 +202,7 @@ public class QuartzScheduler implements IScheduler {
   /**
    * {@inheritDoc}
    */
-  public Job createJob( String jobName, Class<? extends IAction> action, Map<String, Serializable> jobParams,
+  public Job createJob( String jobName, Class<? extends IAction> action, Map<String, Object> jobParams,
                         IJobTrigger trigger, IBackgroundExecutionStreamProvider outputStreamProvider )
     throws SchedulerException {
 
@@ -196,7 +212,7 @@ public class QuartzScheduler implements IScheduler {
     }
 
     if ( jobParams == null ) {
-      jobParams = new HashMap<String, Serializable>();
+      jobParams = new HashMap<String, Object>();
     }
 
     jobParams.put( IScheduler.RESERVEDMAPKEY_ACTIONCLASS, action.getName() );
@@ -208,7 +224,7 @@ public class QuartzScheduler implements IScheduler {
   /**
    * {@inheritDoc}
    */
-  public Job createJob( String jobName, String actionId, Map<String, Serializable> jobParams, IJobTrigger trigger,
+  public Job createJob( String jobName, String actionId, Map<String, Object> jobParams, IJobTrigger trigger,
                         IBackgroundExecutionStreamProvider outputStreamProvider ) throws SchedulerException {
     if ( StringUtils.isEmpty( actionId ) ) {
       throw new SchedulerException(
@@ -216,7 +232,7 @@ public class QuartzScheduler implements IScheduler {
     }
 
     if ( jobParams == null ) {
-      jobParams = new HashMap<String, Serializable>();
+      jobParams = new HashMap<String, Object>();
     }
 
     jobParams.put( RESERVEDMAPKEY_ACTIONID, actionId );
@@ -225,13 +241,16 @@ public class QuartzScheduler implements IScheduler {
     return ret;
   }
 
-  public static Trigger createQuartzTrigger( IJobTrigger jobTrigger, QuartzJobKey jobId ) throws SchedulerException {
-    Trigger quartzTrigger = null;
+  public static MutableTrigger createQuartzTrigger( IJobTrigger jobTrigger, QuartzJobKey jobId ) throws SchedulerException {
+    MutableTrigger quartzTrigger = null;
     if ( jobTrigger instanceof ComplexJobTrigger ) {
       try {
-        quartzTrigger =
-          new CronTrigger( jobId.toString(), jobId.getUserName(), jobTrigger.getCronString() != null ? jobTrigger
-            .getCronString() : QuartzCronStringFactory.createCronString( (ComplexJobTrigger) jobTrigger ) );
+        CronTriggerImpl cronTrigger = new CronTriggerImpl();
+        cronTrigger.setName( jobId.toString() );
+        cronTrigger.setGroup( jobId.getUserName() );
+        cronTrigger.setCronExpression( jobTrigger.getCronString() != null ? jobTrigger.getCronString() :
+          QuartzCronStringFactory.createCronString( (ComplexJobTrigger) jobTrigger ) );
+        quartzTrigger = cronTrigger;
       } catch ( ParseException e ) {
         throw new SchedulerException( Messages.getInstance().getString(
           "QuartzScheduler.ERROR_0001_FAILED_TO_SCHEDULE_JOB", jobId.getJobName() ), e ); //$NON-NLS-1$
@@ -245,9 +264,21 @@ public class QuartzScheduler implements IScheduler {
         }
         int repeatCount =
           simpleTrigger.getRepeatCount() < 0 ? SimpleTrigger.REPEAT_INDEFINITELY : simpleTrigger.getRepeatCount();
-        quartzTrigger =
-          new SimpleTrigger( jobId.toString(), jobId.getUserName(), simpleTrigger.getStartTime(), simpleTrigger
-            .getEndTime(), repeatCount, interval );
+
+        SimpleScheduleBuilder schedBuilder = simpleSchedule()
+          .withIntervalInMilliseconds( interval )
+          .withRepeatCount( repeatCount );
+        if ( repeatCount != 0 ) {
+          schedBuilder.withMisfireHandlingInstructionNextWithRemainingCount();
+        } else {
+          schedBuilder.withMisfireHandlingInstructionFireNow();
+        }
+
+        quartzTrigger = schedBuilder.build();
+        quartzTrigger.setKey( new TriggerKey( jobId.toString(), jobId.getUserName() ) );
+        quartzTrigger.setStartTime( simpleTrigger.getStartTime() );
+        quartzTrigger.setEndTime( simpleTrigger.getEndTime() );
+
       } catch ( IllegalArgumentException e ) {
         throw new SchedulerException( Messages.getInstance().getString(
           "QuartzScheduler.ERROR_0001_FAILED_TO_SCHEDULE_JOB", jobId.getJobName() ), e ); //$NON-NLS-1$
@@ -256,21 +287,66 @@ public class QuartzScheduler implements IScheduler {
       throw new SchedulerException(
         Messages.getInstance().getString( "QuartzScheduler.ERROR_0002_TRIGGER_WRONG_TYPE" ) ); //$NON-NLS-1$
     }
-    quartzTrigger.setMisfireInstruction( SimpleTrigger.MISFIRE_INSTRUCTION_FIRE_NOW );
-    if ( quartzTrigger instanceof SimpleTrigger ) {
-      if ( ( (SimpleTrigger) quartzTrigger ).getRepeatCount() != 0 ) {
-        quartzTrigger.setMisfireInstruction( SimpleTrigger.MISFIRE_INSTRUCTION_RESCHEDULE_NEXT_WITH_REMAINING_COUNT );
-      }
-    }
     return quartzTrigger;
   }
 
-  private JobDetail createJobDetails( QuartzJobKey jobId, Map<String, Serializable> jobParams ) {
-    JobDetail jobDetail = new JobDetail( jobId.toString(), jobId.getUserName(), BlockingQuartzJob.class );
+  private JobDetail createJobDetails( QuartzJobKey jobId, Map<String, Object> jobParams ) {
     jobParams.put( RESERVEDMAPKEY_ACTIONUSER, jobId.getUserName() );
     JobDataMap jobDataMap = new JobDataMap( jobParams );
-    jobDetail.setJobDataMap( jobDataMap );
+    JobDetail jobDetail = JobBuilder.newJob( BlockingQuartzJob.class )
+      .withIdentity( jobId.toString(), jobId.getUserName() )
+     .requestRecovery( isSharedStore() )
+      .setJobData( jobDataMap )
+      .build();
     return jobDetail;
+  }
+
+  /** Whether several servers share this scheduler's store (Quartz clustering). */
+  boolean isSharedStore() {
+    try {
+      return getQuartzScheduler().getMetaData().isJobStoreClustered();
+    } catch ( Exception e ) {
+      return false;
+    }
+  }
+
+  /**
+   * CWBA-606 (decided 2026-12-22): with a shared store, a run cut off by a dying server runs again on another one.
+   * Schedules made before that don't ask Quartz for it yet; this sets it on each of them, in place.
+   *
+   * @return how many schedules were changed
+   */
+  public int requestRecoveryForAll() throws SchedulerException {
+    int changed = 0;
+    try {
+      Scheduler scheduler = getQuartzScheduler();
+      for ( String group : scheduler.getJobGroupNames() ) {
+        for ( JobKey key : scheduler.getJobKeys( GroupMatcher.jobGroupEquals( group ) ) ) {
+          jobDetailLock.writeLock().lock();
+          try {
+            JobDetail old = scheduler.getJobDetail( key );
+            if ( old == null || old.requestsRecovery() ) {
+              continue;
+            }
+            JobBuilder b = JobBuilder.newJob( old.getJobClass() ).withIdentity( key ).usingJobData( old.getJobDataMap() )
+              .storeDurably( old.isDurable() ).requestRecovery( true );
+            if ( old.getDescription() != null ) {
+              b.withDescription( old.getDescription() );
+            }
+            scheduler.addJob( b.build(), true, true );
+            changed++;
+          } finally {
+            jobDetailLock.writeLock().unlock();
+          }
+        }
+      }
+    } catch ( org.quartz.SchedulerException e ) {
+      throw new SchedulerException( e );
+    }
+    if ( changed > 0 ) {
+      logger.info( changed + " schedule(s) now run again on another server when theirs stops mid-run" );
+    }
+    return changed;
   }
 
   private Calendar createQuartzCalendar( ComplexJobTrigger complexJobTrigger ) {
@@ -285,21 +361,68 @@ public class QuartzScheduler implements IScheduler {
   /**
    * {@inheritDoc}
    */
-  protected Job createJob( String jobName, Map<String, Serializable> jobParams, IJobTrigger trigger,
+  protected Job createJob( String jobName, Map<String, Object> jobParams, IJobTrigger trigger,
                            IBackgroundExecutionStreamProvider outputStreamProvider ) throws SchedulerException {
+    return createJob( jobName, jobParams, trigger, outputStreamProvider, null );
+  }
+
+  /**
+   * Creates a job that may exist only once in the schedule store, such as a system job that every server creates at
+   * start-up when it finds none (CWBA-605). The job gets a fixed id instead of a random one, so when several servers
+   * sharing one store start together, the store keeps the first and refuses the others.
+   *
+   * @return the job, or {@code null} when a job with this name and owner already exists under its fixed id
+   */
+  public Job createJobOnce( String jobName, Class<? extends IAction> action, Map<String, Object> jobParams,
+                            IJobTrigger trigger ) throws SchedulerException {
+    if ( action == null ) {
+      throw new SchedulerException( Messages.getInstance().getString( "QuartzScheduler.ERROR_0003_ACTION_IS_NULL" ) ); //$NON-NLS-1$
+    }
+    Map<String, Object> params = jobParams == null ? new HashMap<>() : new HashMap<>( jobParams );
+    params.put( IScheduler.RESERVEDMAPKEY_ACTIONCLASS, action.getName() );
+    try {
+      Job ret = createJob( jobName, params, trigger, null, ONCE_ID );
+      ret.setSchedulableClass( action.getName() );
+      return ret;
+    } catch ( SchedulerException e ) {
+      if ( e.getCause() instanceof ObjectAlreadyExistsException ) {
+        logger.info( "Job " + jobName + " already exists in the schedule store; not created again" );
+        return null;
+      }
+      throw e;
+    }
+  }
+
+  /** The id part of a job created by {@link #createJobOnce}. */
+  static final String ONCE_ID = "once";
+
+  private Job createJob( String jobName, Map<String, Object> jobParams, IJobTrigger trigger,
+                         IBackgroundExecutionStreamProvider outputStreamProvider, String fixedId )
+    throws SchedulerException {
 
     String curUser = getCurrentUser();
 
     // determine if the job params tell us who owns the job
-    Serializable jobOwner = jobParams.get( RESERVEDMAPKEY_ACTIONUSER );
+    Serializable jobOwner = (Serializable) jobParams.get( RESERVEDMAPKEY_ACTIONUSER );
     if ( jobOwner != null && jobOwner.toString().length() > 0 ) {
       curUser = jobOwner.toString();
     }
 
-    QuartzJobKey jobId = new QuartzJobKey( jobName, curUser );
+    QuartzJobKey jobId = fixedId == null ? new QuartzJobKey( jobName, curUser )
+      : QuartzJobKey.withId( jobName, curUser, fixedId );
+    // CWBA-701: an edit that keeps the schedule's name and owner changes it in place, under its own id
+    JobKey replacing = REPLACING.get();
+    boolean inPlace = false;
+    if ( replacing != null && fixedId == null ) {
+      QuartzJobKey old = QuartzJobKey.parse( replacing.getName() );
+      if ( jobName.equals( old.getJobName() ) && curUser.equals( old.getUserName() ) ) {
+        jobId = old;
+        inPlace = true;
+      }
+    }
     logger.debug( " QuartzScheduler has received a request to createJob with jobId " + jobId );
 
-    Trigger quartzTrigger = createQuartzTrigger( trigger, jobId );
+    MutableTrigger quartzTrigger = createQuartzTrigger( trigger, jobId );
 
     if ( trigger.getEndTime() != null ) {
       quartzTrigger.setEndTime( trigger.getEndTime() );
@@ -326,7 +449,8 @@ public class QuartzScheduler implements IScheduler {
     try {
       Scheduler scheduler = getQuartzScheduler();
       if ( triggerCalendar != null ) {
-        scheduler.addCalendar( jobId.toString(), triggerCalendar, false, false );
+        // a fixed id may meet the calendar of an earlier attempt that stopped before its job was stored
+        scheduler.addCalendar( jobId.toString(), triggerCalendar, fixedId != null || inPlace, inPlace );
         quartzTrigger.setCalendarName( jobId.toString() );
       }
       logger
@@ -336,13 +460,18 @@ public class QuartzScheduler implements IScheduler {
             prettyPrintMap( jobParams ) ) ); //$NON-NLS-1$
 
       if ( quartzTrigger instanceof CronTrigger ) {
-        Serializable timezone = jobParams.get( "timezone" );
+        Serializable timezone = (Serializable) jobParams.get( "timezone" );
         if ( timezone != null ) {
           setTimezone( (CronTrigger) quartzTrigger, timezone.toString() );
         }
       }
 
-      scheduler.scheduleJob( jobDetail, quartzTrigger );
+      if ( inPlace ) {
+        replaceInPlace( scheduler, jobDetail, quartzTrigger, triggerCalendar != null );
+        REPLACED_IN_PLACE.set( Boolean.TRUE );
+      } else {
+        scheduler.scheduleJob( jobDetail, quartzTrigger );
+      }
 
       logger.debug( MessageFormat.format( "Scheduled job {0} successfully", jobId.toString() ) ); //$NON-NLS-1$
     } catch ( org.quartz.SchedulerException e ) {
@@ -354,7 +483,7 @@ public class QuartzScheduler implements IScheduler {
     job.setJobParams( jobParams );
     job.setJobTrigger( (JobTrigger) trigger );
     job.setNextRun( quartzTrigger.getNextFireTime() );
-    job.setLastRun( quartzTrigger.getPreviousFireTime() );
+    job.setLastRun( getLastRun( quartzTrigger ) );
     job.setJobId( jobId.toString() );
     job.setJobName( jobName );
     job.setUserName( curUser );
@@ -363,25 +492,90 @@ public class QuartzScheduler implements IScheduler {
     return job;
   }
 
+  /** CWBA-701: the job being replaced by the edit running on this thread, if any. */
+  /** Job data key holding the {@link Date} the job last really executed. Kept as stored by earlier servers. */
+  public static final String RESERVEDMAPKEY_LAST_EXECUTION_TIME = "QuartzScheduler-LastExecutionTime";
+
+  /** helix-10.1: guards reading and rewriting a job's details (our own code takes it; CWBA-602/CWBA-606). */
+  private final java.util.concurrent.locks.ReadWriteLock jobDetailLock =
+    new java.util.concurrent.locks.ReentrantReadWriteLock();
+
+  /** helix-10.1: a job's details from the Quartz scheduler, or null when the job does not exist. */
+  private JobDetail getJobDetail( JobKey jobKey ) throws org.quartz.SchedulerException {
+    return getQuartzScheduler().getJobDetail( jobKey );
+  }
+
+  private static final ThreadLocal<JobKey> REPLACING = new ThreadLocal<>();
+  private static final ThreadLocal<Boolean> REPLACED_IN_PLACE = new ThreadLocal<>();
+
+  /** Creates a schedule's new version; for {@link #replacing}. */
+  public interface Replacement<T> {
+    T create() throws Exception;
+  }
+
+  public void setEditLock( ScheduleEditLock editLock ) {
+    this.editLock = editLock;
+  }
+
+  ScheduleEditLock getEditLock() {
+    return editLock;
+  }
+
+  /**
+   * CWBA-701: changes the schedule {@code oldJobId}. {@code create} makes the new version through the usual
+   * {@code createJob} path; when it keeps the name and owner, that stores it in place under the old id (job data and
+   * trigger replaced, no copy at any moment), otherwise the old schedule is removed after the new one is stored. All
+   * of it happens under the {@link ScheduleEditLock}, so edits on different servers take turns.
+   *
+   * @throws ScheduleGoneException when the schedule no longer exists (removed, or replaced by another edit)
+   */
+  public <T> T replacing( String oldJobId, Replacement<T> create ) throws Exception {
+    JobKey oldKey = new JobKey( oldJobId, QuartzJobKey.parse( oldJobId ).getUserName() );
+    try ( ScheduleEditLock.Held held = editLock.lock() ) {
+      if ( getJobDetail( oldKey ) == null ) {
+        throw new ScheduleGoneException( oldJobId );
+      }
+      REPLACING.set( oldKey );
+      REPLACED_IN_PLACE.remove();
+      T created = create.create();
+      if ( !Boolean.TRUE.equals( REPLACED_IN_PLACE.get() ) ) {
+        removeJob( oldJobId );
+      }
+      return created;
+    } finally {
+      REPLACING.remove();
+      REPLACED_IN_PLACE.remove();
+    }
+  }
+
+  /** Replaces a job's data and its trigger, keeping its key: what an edit that keeps the name and owner does. */
+  private void replaceInPlace( Scheduler scheduler, JobDetail jobDetail, MutableTrigger trigger, boolean hasCalendar )
+    throws org.quartz.SchedulerException {
+    trigger.setJobKey( jobDetail.getKey() );
+    scheduler.addJob( jobDetail, true, true );
+    if ( scheduler.rescheduleJob( trigger.getKey(), trigger ) == null ) {
+      scheduler.scheduleJob( trigger );
+    }
+    if ( !hasCalendar ) {
+      // a cron schedule edited into a simple one leaves its calendar behind otherwise
+      scheduler.deleteCalendar( jobDetail.getKey().getName() );
+    }
+  }
+
   @Override
-  public void updateJob( String jobId, Map<String, Serializable> jobParams, IJobTrigger trigger )
+  public void updateJob( String jobId, Map<String, Object> jobParams, IJobTrigger trigger )
     throws SchedulerException {
     QuartzJobKey jobKey = QuartzJobKey.parse( jobId );
 
-    Trigger quartzTrigger = createQuartzTrigger( trigger, jobKey );
-    quartzTrigger.setJobName( jobId );
-    quartzTrigger.setJobGroup( jobKey.getUserName() );
+    MutableTrigger quartzTrigger = createQuartzTrigger( trigger, jobKey );
+    quartzTrigger.setJobKey( JobKey.jobKey( jobId, jobKey.getUserName() ) );
 
     Calendar triggerCalendar =
       quartzTrigger instanceof CronTrigger ? createQuartzCalendar( (ComplexJobTrigger) trigger ) : null;
 
     try {
       Scheduler scheduler = getQuartzScheduler();
-      // int triggerState = scheduler.getTriggerState(jobId, jobKey.getUserName());
-      // if (triggerState != Trigger.STATE_PAUSED) {
-      // scheduler.pauseTrigger(jobId, jobKey.getUserName());
-      // }
-      JobDetail origJobDetail = scheduler.getJobDetail( jobId, jobKey.getUserName() );
+      JobDetail origJobDetail = scheduler.getJobDetail( JobKey.jobKey( jobId, jobKey.getUserName() ) );
       if ( origJobDetail.getJobDataMap().containsKey( IScheduler.RESERVEDMAPKEY_ACTIONCLASS ) ) {
         jobParams.put( IScheduler.RESERVEDMAPKEY_ACTIONCLASS,
           origJobDetail.getJobDataMap().get( IScheduler.RESERVEDMAPKEY_ACTIONCLASS )
@@ -392,11 +586,11 @@ public class QuartzScheduler implements IScheduler {
       }
 
       if ( origJobDetail.getJobDataMap().containsKey( RESERVEDMAPKEY_STREAMPROVIDER ) ) {
-        jobParams.put( RESERVEDMAPKEY_STREAMPROVIDER, (Serializable) origJobDetail.getJobDataMap().get(
+        jobParams.put( RESERVEDMAPKEY_STREAMPROVIDER, origJobDetail.getJobDataMap().get(
           RESERVEDMAPKEY_STREAMPROVIDER ) );
       }
       if ( origJobDetail.getJobDataMap().containsKey( RESERVEDMAPKEY_UIPASSPARAM ) ) {
-        jobParams.put( RESERVEDMAPKEY_UIPASSPARAM, (Serializable) origJobDetail.getJobDataMap().get(
+        jobParams.put( RESERVEDMAPKEY_UIPASSPARAM, origJobDetail.getJobDataMap().get(
           RESERVEDMAPKEY_UIPASSPARAM ) );
       }
 
@@ -408,16 +602,14 @@ public class QuartzScheduler implements IScheduler {
       }
 
       if ( quartzTrigger instanceof CronTrigger ) {
-        Serializable timezone = jobParams.get( "timezone" );
+        Serializable timezone = (Serializable) jobParams.get( "timezone" );
         if ( timezone != null ) {
           setTimezone( (CronTrigger) quartzTrigger, timezone.toString() );
         }
       }
 
-      scheduler.rescheduleJob( jobId, jobKey.getUserName(), quartzTrigger );
-      // if (triggerState != Trigger.STATE_PAUSED) {
-      // scheduler.resumeTrigger(jobId, jobKey.getUserName());
-      // }
+      new TriggerKey( jobId, jobKey.getUserName() );
+      scheduler.rescheduleJob( new TriggerKey( jobId, jobKey.getUserName() ), quartzTrigger );
       logger
         .debug( MessageFormat
           .format(
@@ -453,34 +645,27 @@ public class QuartzScheduler implements IScheduler {
       QuartzJobKey jobKey = QuartzJobKey.parse( jobId );
       Scheduler scheduler = getQuartzScheduler();
       String groupName = jobKey.getUserName();
-      for ( Trigger trigger : scheduler.getTriggersOfJob( jobId, groupName ) ) {
-        //BISERVER-14971 - the error was that the trigger was not being replaced, as it was not considered a new trigger
-        // force the trigger to be updated with the previous fire time
-        Date nextIntendedFireDate = new Date( System.currentTimeMillis() + 1000 );
-        Date firstExecutionDate = null;
-        boolean scheduleAlreadyFired = false;
-        if ( trigger instanceof SimpleTrigger ) {
-          SimpleTrigger t = (SimpleTrigger) trigger.clone();
-          scheduleAlreadyFired = t.getPreviousFireTime() != null;
-          t.setPreviousFireTime( new Date() );
-          //BISERVER-14971 - reschedulling job to one second after this trigger, so the listener picks it up and understands it is not the old trigger
-          t.setNextFireTime( nextIntendedFireDate );
-          firstExecutionDate = scheduler.rescheduleJob( jobId, groupName, t );
+      for ( Trigger trigger : scheduler.getTriggersOfJob( new JobKey( jobId, groupName ) ) ) {
+        if ( "MANUAL_TRIGGER".equals( trigger.getKey().getGroup() ) ) {
+          continue;
+        }
 
-        } else if ( trigger instanceof CronTrigger ) {
-          CronTrigger t = (CronTrigger) trigger.clone() ;
-          scheduleAlreadyFired = t.getPreviousFireTime() != null;
-          t.setPreviousFireTime( new Date() );
-          //BISERVER-14971 - reschedulling job to one second after this trigger, so the listener picks it up and understands it is not the old trigger
-          t.setNextFireTime( new Date(System.currentTimeMillis() + 1000) );
-          firstExecutionDate = scheduler.rescheduleJob( jobId, groupName, t );
+        TriggerBuilder triggerBuilder = trigger.getTriggerBuilder();
+        triggerBuilder.startNow();
+        trigger = triggerBuilder.build();
+
+        // Update trigger with the execution date
+        if ( trigger instanceof SimpleTriggerImpl ) {
+          ( (SimpleTriggerImpl) trigger ).setPreviousFireTime( new Date() );
+        } else if ( trigger instanceof CronTriggerImpl ) {
+          ( (CronTriggerImpl) trigger ).setPreviousFireTime( new Date() );
         }
-        // In the case the job is being executed before the originally scheduled job,
-        // it won't run because Quartz will set the next fire date to the trigger's
-        // originally configured first execution date.  Therefor we trigger manually
-        if ( !scheduleAlreadyFired || nextIntendedFireDate.before( firstExecutionDate ) ) {
-          scheduler.triggerJob( jobId, jobKey.getUserName() );
-        }
+
+        // Replace the original trigger
+        scheduler.rescheduleJob( new TriggerKey( jobId, groupName ), triggerBuilder.build() );
+
+        // Execute the job
+        scheduler.triggerJob( new JobKey( jobId, groupName ) );
       }
 
     } catch ( org.quartz.SchedulerException e ) {
@@ -501,22 +686,23 @@ public class QuartzScheduler implements IScheduler {
   public Job getJob( String jobId ) throws SchedulerException {
     try {
       Scheduler scheduler = getQuartzScheduler();
-      QuartzJobKey jobKey = QuartzJobKey.parse( jobId );
-      String groupName = jobKey.getUserName();
-      for ( Trigger trigger : scheduler.getTriggersOfJob( jobId, groupName ) ) {
+      QuartzJobKey quartzJobKey = QuartzJobKey.parse( jobId );
+      String groupName = quartzJobKey.getUserName();
+      JobKey jobKey = new JobKey( jobId, groupName );
+      for ( Trigger trigger : scheduler.getTriggersOfJob( jobKey ) ) {
         Job job = new Job();
-        JobDetail jobDetail = scheduler.getJobDetail( jobId, groupName );
+        JobDetail jobDetail = scheduler.getJobDetail( jobKey );
         if ( jobDetail != null ) {
           JobDataMap jobDataMap = jobDetail.getJobDataMap();
           if ( jobDataMap != null ) {
-            Map<String, Serializable> wrappedMap = jobDataMap.getWrappedMap();
+            Map<String, Object> wrappedMap = jobDataMap.getWrappedMap();
             job.setJobParams( wrappedMap );
           }
         }
 
         job.setJobId( jobId );
         setJobTrigger( scheduler, job, trigger );
-        job.setUserName( jobDetail.getGroup() );
+        job.setUserName( jobDetail.getKey().getGroup() );
         return job;
       }
     } catch ( org.quartz.SchedulerException e ) {
@@ -535,28 +721,34 @@ public class QuartzScheduler implements IScheduler {
     try {
       Scheduler scheduler = getQuartzScheduler();
       for ( String groupName : scheduler.getJobGroupNames() ) {
-        for ( String jobId : scheduler.getJobNames( groupName ) ) {
-          for ( Trigger trigger : scheduler.getTriggersOfJob( jobId, groupName ) ) {
-            if ( "MANUAL_TRIGGER".equals( trigger.getGroup() ) ) {
+        scheduler.getJobKeys( GroupMatcher.jobGroupEquals( groupName ) );
+        for ( JobKey jobKey : scheduler.getJobKeys( GroupMatcher.jobGroupEquals( groupName ) ) ) {
+          String jobId = jobKey.getName();
+          for ( Trigger trigger : scheduler.getTriggersOfJob( jobKey ) ) {
+            if ( "MANUAL_TRIGGER".equals( trigger.getKey().getGroup() ) ) {
+              continue;
+            }
+            JobDetail jobDetail = scheduler.getJobDetail( jobKey );
+            if ( jobDetail == null ) {
+              // Deleted since the keys were listed: Quartz removes a one-time schedule as soon as it has run, and this
+              // list is made before every run (blockout check), so this happens whenever schedules end together.
+              logger.debug( "Job deleted while the jobs were listed, left out: " + jobKey );
               continue;
             }
             Job job = new Job();
             job.setGroupName( groupName );
-            JobDetail jobDetail = scheduler.getJobDetail( jobId, groupName );
-            if ( jobDetail != null ) {
-              job.setUserName( jobDetail.getGroup() );
-              JobDataMap jobDataMap = jobDetail.getJobDataMap();
-              if ( jobDataMap != null ) {
-                Map<String, Serializable> wrappedMap = jobDataMap.getWrappedMap();
-                job.setJobParams( wrappedMap );
-              }
+            job.setUserName( jobDetail.getKey().getGroup() );
+            JobDataMap jobDataMap = jobDetail.getJobDataMap();
+            if ( jobDataMap != null ) {
+              Map<String, Object> wrappedMap = jobDataMap.getWrappedMap();
+              job.setJobParams( wrappedMap );
             }
 
             job.setJobId( jobId );
             setJobTrigger( scheduler, job, trigger );
             job.setJobName( QuartzJobKey.parse( jobId ).getJobName() );
             setJobNextRun( job, trigger );
-            job.setLastRun( trigger.getPreviousFireTime() );
+            job.setLastRun( lastRunOf( jobDetail ) );
             if ( ( filter == null ) || filter.accept( job ) ) {
               jobs.add( job );
             }
@@ -571,12 +763,69 @@ public class QuartzScheduler implements IScheduler {
   }
 
   protected void setJobNextRun( Job job, Trigger trigger ) {
-    //if getNextFireTime() is in the future, then we use it
-    //if it is in past, we call getFireTimeAfter( new Date() ) to get the correct next date from today on
+    // the next fire time if it is in the future; otherwise the first fire time after now (null when there is none)
+    Date now = new Date();
     Date nextFire = trigger.getNextFireTime();
-    job.setNextRun( nextFire != null && ( nextFire.getTime() < new Date().getTime() )
-      ? trigger.getFireTimeAfter( new Date() )
-      : nextFire );
+    if ( nextFire != null && nextFire.getTime() >= now.getTime() ) {
+      job.setNextRun( nextFire );
+    } else {
+      job.setNextRun( trigger.getFireTimeAfter( now ) );
+    }
+  }
+
+  /** The date stored in the job's data as its last real execution; null when missing or not a Date. */
+  private static Date lastRunOf( JobDetail jobDetail ) {
+    if ( jobDetail == null || jobDetail.getJobDataMap() == null ) {
+      return null;
+    }
+    Object value = jobDetail.getJobDataMap().get( RESERVEDMAPKEY_LAST_EXECUTION_TIME );
+    return value instanceof Date ? (Date) value : null;
+  }
+
+  /** The last time the trigger's job really executed, or null (never ran, or the job is gone). */
+  protected Date getLastRun( Trigger trigger ) {
+    try {
+      if ( trigger == null || trigger.getJobKey() == null ) {
+        return null;
+      }
+      return lastRunOf( getJobDetail( trigger.getJobKey() ) );
+    } catch ( org.quartz.SchedulerException e ) {
+      logger.warn( "Could not read the last run of " + trigger.getJobKey(), e );
+      return null;
+    }
+  }
+
+  /**
+   * Records the time a job really executed, in place: the job's details are replaced (same class, identity, durability,
+   * recovery flag and description) and the triggers are not touched. An older date never replaces a newer one.
+   */
+  protected void saveExecutionDate( JobKey jobKey, Date executionDate ) throws org.quartz.SchedulerException {
+    jobDetailLock.writeLock().lock();
+    try {
+      Scheduler scheduler = getQuartzScheduler();
+      JobDetail old = scheduler.getJobDetail( jobKey );
+      if ( old == null ) {
+        return;
+      }
+      Date stored = lastRunOf( old );
+      if ( stored != null && stored.after( executionDate ) ) {
+        return;
+      }
+      JobDataMap data = new JobDataMap( new HashMap<>( old.getJobDataMap().getWrappedMap() ) );
+      data.put( RESERVEDMAPKEY_LAST_EXECUTION_TIME, executionDate );
+      JobBuilder builder = JobBuilder.newJob( old.getJobClass() ).withIdentity( jobKey ).usingJobData( data )
+        .storeDurably( old.isDurable() ).requestRecovery( old.requestsRecovery() );
+      if ( old.getDescription() != null ) {
+        builder.withDescription( old.getDescription() );
+      }
+      scheduler.addJob( builder.build(), true, true );
+      if ( !old.isDurable() && scheduler.getTriggersOfJob( jobKey ).isEmpty() ) {
+        // removed by another server between the read and the store (CWBA-602): a removed schedule stays removed
+        scheduler.deleteJob( jobKey );
+      }
+    } finally {
+      jobDetailLock.writeLock().unlock();
+    }
   }
 
   private void setJobTrigger( Scheduler scheduler, Job job, Trigger trigger ) throws SchedulerException,
@@ -626,21 +875,21 @@ public class QuartzScheduler implements IScheduler {
       complexJobTrigger.setCronString( ( (CronTrigger) trigger ).getCronExpression() );
     }
 
-    int triggerState = scheduler.getTriggerState( job.getJobId(), groupName );
+    Trigger.TriggerState triggerState = scheduler.getTriggerState( new TriggerKey( job.getJobId(), groupName ) );
     switch ( triggerState ) {
-      case Trigger.STATE_NORMAL:
+      case NORMAL:
         job.setState( JobState.NORMAL );
         break;
-      case Trigger.STATE_BLOCKED:
+      case BLOCKED:
         job.setState( JobState.BLOCKED );
         break;
-      case Trigger.STATE_COMPLETE:
+      case COMPLETE:
         job.setState( JobState.COMPLETE );
         break;
-      case Trigger.STATE_ERROR:
+      case ERROR:
         job.setState( JobState.ERROR );
         break;
-      case Trigger.STATE_PAUSED:
+      case PAUSED:
         job.setState( JobState.PAUSED );
         break;
       default:
@@ -650,7 +899,7 @@ public class QuartzScheduler implements IScheduler {
 
     job.setJobName( QuartzJobKey.parse( job.getJobId() ).getJobName() );
     job.setNextRun( trigger.getNextFireTime() );
-    job.setLastRun( trigger.getPreviousFireTime() );
+    job.setLastRun( getLastRun( trigger ) );
 
   }
 
@@ -687,7 +936,7 @@ public class QuartzScheduler implements IScheduler {
   public void pauseJob( String jobId ) throws SchedulerException {
     try {
       Scheduler scheduler = getQuartzScheduler();
-      scheduler.pauseJob( jobId, QuartzJobKey.parse( jobId ).getUserName() );
+      scheduler.pauseJob( new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() ) );
     } catch ( org.quartz.SchedulerException e ) {
       throw new SchedulerException( Messages.getInstance()
         .getString( "QuartzScheduler.ERROR_0005_FAILED_TO_PAUSE_JOBS" ), e ); //$NON-NLS-1$
@@ -698,9 +947,23 @@ public class QuartzScheduler implements IScheduler {
    * {@inheritDoc}
    */
   public void removeJob( String jobId ) throws SchedulerException {
+    try ( ScheduleEditLock.Held held = editLock.lock() ) {
+      removeJobLocked( jobId );
+    } catch ( java.sql.SQLException e ) {
+      throw new SchedulerException( e );
+    }
+  }
+
+  private void removeJobLocked( String jobId ) throws SchedulerException {
     try {
       Scheduler scheduler = getQuartzScheduler();
-      scheduler.deleteJob( jobId, QuartzJobKey.parse( jobId ).getUserName() );
+      JobKey key = new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() );
+      scheduler.deleteJob( key );
+      forgetLastFailure( key );
+      RunQueue queue = RunQueue.active();
+      if ( queue != null ) {
+        queue.dropQueued( key ); // CWBA-612: its runs waiting in the queue go with it
+      }
     } catch ( org.quartz.SchedulerException e ) {
       throw new SchedulerException( Messages.getInstance()
         .getString( "QuartzScheduler.ERROR_0005_FAILED_TO_PAUSE_JOBS" ), e ); //$NON-NLS-1$
@@ -722,12 +985,35 @@ public class QuartzScheduler implements IScheduler {
    * {@inheritDoc}
    */
   public void resumeJob( String jobId ) throws SchedulerException {
+    jobDetailLock.writeLock().lock();
     try {
       Scheduler scheduler = getQuartzScheduler();
-      scheduler.resumeJob( jobId, QuartzJobKey.parse( jobId ).getUserName() );
+      JobKey jobKey = new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() );
+      if ( scheduler.getJobDetail( jobKey ) == null ) {
+        return; // removed meanwhile: do not bring it back
+      }
+      Date now = new Date();
+      for ( Trigger trigger : scheduler.getTriggersOfJob( jobKey ) ) {
+        // Quartz would fire a late calendar-interval trigger at once on resume: start it at its next future time
+        Date future = trigger.getNextFireTime();
+        if ( future != null && future.before( now ) ) {
+          future = trigger.getFireTimeAfter( now );
+        }
+        if ( future == null ) {
+          continue;
+        }
+        boolean paused = scheduler.getTriggerState( trigger.getKey() ) == Trigger.TriggerState.PAUSED;
+        Trigger rebuilt = trigger.getTriggerBuilder().startAt( future ).build();
+        if ( scheduler.rescheduleJob( trigger.getKey(), rebuilt ) != null && paused ) {
+          scheduler.pauseTrigger( trigger.getKey() );
+        }
+      }
+      scheduler.resumeJob( jobKey );
     } catch ( org.quartz.SchedulerException e ) {
       throw new SchedulerException( Messages.getInstance().getString(
         "QuartzScheduler.ERROR_0005_FAILED_TO_RESUME_JOBS" ), e ); //$NON-NLS-1$
+    } finally {
+      jobDetailLock.writeLock().unlock();
     }
   }
 
@@ -940,9 +1226,10 @@ public class QuartzScheduler implements IScheduler {
    */
   void setTimezone( CronTrigger cronTrigger, String timezone ) throws SchedulerException {
     try {
+      TriggerBuilder triggerBuilder = cronTrigger.getTriggerBuilder();
       CronExpression cronEx = new CronExpression( cronTrigger.getCronExpression() );
       cronEx.setTimeZone( TimeZone.getTimeZone( timezone ) );
-      cronTrigger.setCronExpression( cronEx );
+      triggerBuilder.withSchedule( CronScheduleBuilder.cronSchedule( cronEx ) );
     } catch ( ParseException e ) {
       throw new SchedulerException( Messages.getInstance().getString(
         "ComplexJobTrigger.ERROR_0001_InvalidCronExpression" ), e ); //$NON-NLS-1$
@@ -952,10 +1239,74 @@ public class QuartzScheduler implements IScheduler {
   /**
    * {@inheritDoc}
    */
+  /** CWBA-604: with a shared schedule store, pause and resume apply to every server; {@code null} otherwise. */
+  private volatile ClusterPause clusterPause;
+  /** CWBA-603: false on a server set not to run schedules (shared store only). */
+  private volatile boolean runsSchedules = true;
+
+  /** CWBA-504: each schedule's failed last run, in the schedule store; {@code null} without a database store. */
+  private volatile LastRunFailures lastRunFailures;
+
+  public LastRunFailures getLastRunFailures() {
+    return lastRunFailures;
+  }
+
+  public void setLastRunFailures( LastRunFailures lastRunFailures ) {
+    this.lastRunFailures = lastRunFailures;
+  }
+
+  /** A deleted schedule's failed run goes with it. Never fails the delete. */
+  private void forgetLastFailure( JobKey key ) {
+    LastRunFailures failures = lastRunFailures;
+    if ( failures == null ) {
+      return;
+    }
+    try {
+      failures.forget( key );
+    } catch ( java.sql.SQLException | RuntimeException e ) {
+      logger.warn( "Couldn't remove the last failed run of " + key + ": " + e.getMessage() );
+    }
+  }
+
+  /** CWBA-608: with a shared schedule store, what the console shows about it; {@code null} otherwise. */
+  private volatile SharedStoreStatus sharedStoreStatus;
+
+  public SharedStoreStatus getSharedStoreStatus() {
+    return sharedStoreStatus;
+  }
+
+  public void setSharedStoreStatus( SharedStoreStatus sharedStoreStatus ) {
+    this.sharedStoreStatus = sharedStoreStatus;
+  }
+
+  public ClusterPause getClusterPause() {
+    return clusterPause;
+  }
+
+  /** CWBA-603: whether this server runs schedules; see {@link RunSchedulesSwitch}. */
+  public void setRunsSchedules( boolean runsSchedules ) {
+    this.runsSchedules = runsSchedules;
+  }
+
+  public boolean isRunsSchedules() {
+    return runsSchedules;
+  }
+
+  public void setClusterPause( ClusterPause clusterPause ) {
+    this.clusterPause = clusterPause;
+  }
+
   public SchedulerStatus getStatus() throws SchedulerException {
     SchedulerStatus schedulerStatus = SchedulerStatus.STOPPED;
     try {
-      if ( getQuartzScheduler().isInStandbyMode() ) {
+      ClusterPause pause = clusterPause;
+      if ( pause != null && pause.isPaused() ) {
+        schedulerStatus = SchedulerStatus.PAUSED;
+      } else if ( pause != null && !runsSchedules ) {
+        // CWBA-603: this server never runs schedules; the shared store's other servers do, so users here see the
+        // shared scheduler's state, not this server's standby
+        schedulerStatus = SchedulerStatus.RUNNING;
+      } else if ( getQuartzScheduler().isInStandbyMode() ) {
         schedulerStatus = SchedulerStatus.PAUSED;
       } else if ( getQuartzScheduler().isStarted() ) {
         schedulerStatus = SchedulerStatus.RUNNING;
@@ -980,13 +1331,10 @@ public class QuartzScheduler implements IScheduler {
     }
   }
 
-  public static String prettyPrintMap( Map<String, Serializable> map ) {
+  public static String prettyPrintMap( Map<String, Object> map ) {
     StringBuilder b = new StringBuilder();
-    for ( Map.Entry<String, Serializable> entry : map.entrySet() ) {
-      b.append( entry.getKey() );
-      b.append( "=" ); //$NON-NLS-1$
-      b.append( entry.getValue() );
-      b.append( "; " ); //$NON-NLS-1$
+    for ( Map.Entry<String, Object> entry : map.entrySet() ) {
+      b.append( entry.getKey() ).append( '=' ).append( entry.getValue() ).append( "; " );
     }
     return b.toString();
   }
@@ -999,7 +1347,7 @@ public class QuartzScheduler implements IScheduler {
     this.listeners.addAll( listeners );
   }
 
-  public void fireJobCompleted( IAction actionBean, String actionUser, Map<String, Serializable> params,
+  public void fireJobCompleted( IAction actionBean, String actionUser, Map<String, Object> params,
                                 IBackgroundExecutionStreamProvider streamProvider ) {
     for ( ISchedulerListener listener : listeners ) {
       listener.jobCompleted( actionBean, actionUser, params, streamProvider );
@@ -1039,7 +1387,7 @@ public class QuartzScheduler implements IScheduler {
    * @throws SchedulerException the configuration is recognized but the file can't be scheduled, is a folder or
    *                            doesn't exist.
    */
-  @Override public void validateJobParams( Map<String, Serializable> jobParams ) throws SchedulerException {
+  @Override public void validateJobParams( Map<String, Object> jobParams ) throws SchedulerException {
     final Object streamProviderObj = jobParams.get( RESERVEDMAPKEY_STREAMPROVIDER );
     if ( streamProviderObj instanceof String ) {
       String inputFilePath = null;

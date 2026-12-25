@@ -14,7 +14,7 @@
  * See the GNU Lesser General Public License for more details.
  *
  *
- * Copyright (c) 2002-2020 Hitachi Vantara. All rights reserved.
+ * Copyright (c) 2002-2024 Hitachi Vantara. All rights reserved.
  *
  */
 
@@ -23,6 +23,9 @@ package org.pentaho.platform.scheduler2.quartz;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.pentaho.platform.api.scheduler2.IBlockoutManager;
+import org.pentaho.platform.api.scheduler2.IScheduler;
+import org.pentaho.platform.engine.core.system.PentahoSystem;
+import java.util.Date;
 import org.pentaho.platform.engine.core.audit.AuditHelper;
 import org.pentaho.platform.engine.core.audit.MDCUtil;
 import org.pentaho.platform.engine.core.audit.MessageTypes;
@@ -56,32 +59,65 @@ public class BlockingQuartzJob implements Job {
     long start = System.currentTimeMillis();
     long end = start;
     try {
-      if ( getBlockoutManager().shouldFireNow() || isBlockoutAction( jobExecutionContext ) ) { // We should always let the blockouts fire //$NON-NLS-1$
+      if ( shouldFireNow( getBlockoutManager(), jobExecutionContext ) || isBlockoutAction( jobExecutionContext ) ) { // We should always let the blockouts fire //$NON-NLS-1$
+        recordExecution( jobExecutionContext );
         makeAuditRecord( 0, messageType, jobExecutionContext );
         createUnderlyingJob().execute( jobExecutionContext );
         end = System.currentTimeMillis();
         messageType = jobRestarted ? MessageTypes.RECREATED_INSTANCE_END : MessageTypes.INSTANCE_END;
       } else {
         getLogger().warn(
-            "Job '" + jobExecutionContext.getJobDetail().getName()
+            "Job '" + jobExecutionContext.getJobDetail().getKey().getName()
                 + "' attempted to run during a blockout period.  This job was not executed" );
       }
     } catch ( ActionAdapterQuartzJob.LoggingJobExecutionException le ) {
-      // thrown by the execution code - if execution fails, there only thing we do is to write to pro_audit table failing message,
-      // no point in trying to execute the job again
+      // thrown by the execution code (and logged there). The job isn't run again: the exception doesn't ask Quartz to
+      // refire it. CWBA-731: it still goes to Quartz, so the job listeners (run journal, last-run failure) see the run
+      // failed rather than worked. The audit row is written first, in the finally block.
       end = System.currentTimeMillis();
       messageType = jobRestarted ? MessageTypes.RECREATED_INSTANCE_FAILED : MessageTypes.INSTANCE_FAILED;
+      le.setRefireImmediately( false );
+      throw le;
     } catch ( SchedulerException e ) {
       end = System.currentTimeMillis();
       messageType = jobRestarted ? MessageTypes.RECREATED_INSTANCE_FAILED : MessageTypes.INSTANCE_FAILED;
       getLogger().warn(
-          "Got Exception retrieving the Blockout Manager for job '" + jobExecutionContext.getJobDetail().getName()
+          "Got Exception retrieving the Blockout Manager for job '" + jobExecutionContext.getJobDetail().getKey().getName()
               + "'. Executing the underlying job anyway", e );
+      recordExecution( jobExecutionContext );
       createUnderlyingJob().execute( jobExecutionContext );
       end = System.currentTimeMillis();
       messageType = jobRestarted ? MessageTypes.RECREATED_INSTANCE_END : MessageTypes.INSTANCE_END;
     } finally {
       makeAuditRecord( ( (float) ( end - start ) / 1000 ), messageType, jobExecutionContext );
+    }
+  }
+
+  /**
+   * Whether no blockout time stops the job now. The check lists every schedule, and a failure there (CWBA-503: a
+   * one-time schedule deleted by Quartz while the list was made) must not lose this run without a message: the
+   * failure is logged and the job runs, as when the blockout manager cannot be found.
+   */
+  private boolean shouldFireNow( IBlockoutManager blockoutManager, JobExecutionContext jobExecutionContext ) {
+    try {
+      return blockoutManager.shouldFireNow();
+    } catch ( RuntimeException e ) {
+      getLogger().warn( "Could not check the blockout times for job '"
+          + jobExecutionContext.getJobDetail().getKey().getName() + "'. Executing the job anyway", e );
+      return true;
+    }
+  }
+
+  /** Records now as the job's last real execution time. A failure is logged and never stops the run. */
+  private void recordExecution( JobExecutionContext jobExecutionContext ) {
+    try {
+      Object scheduler = PentahoSystem.get( IScheduler.class, "IScheduler2", null );
+      if ( scheduler instanceof QuartzScheduler ) {
+        ( (QuartzScheduler) scheduler ).saveExecutionDate( jobExecutionContext.getJobDetail().getKey(), new Date() );
+      }
+    } catch ( Exception e ) {
+      getLogger().warn( "Could not record the last run time of job '" + jobExecutionContext.getJobDetail().getKey()
+          + "'", e );
     }
   }
 
@@ -124,9 +160,25 @@ public class BlockingQuartzJob implements Job {
         jobDataMap.get( QuartzScheduler.RESERVEDMAPKEY_ACTIONID ) != null ? jobDataMap.get( QuartzScheduler.RESERVEDMAPKEY_ACTIONID ).toString() : "",
         messageType,
         jobDataMap.get( "lineage-id" ) != null ? jobDataMap.get( "lineage-id" ).toString() : "",
-        null,
+        serverForAudit( jobExecutionContext ),
         time,
         null ); //$NON-NLS-1$
     }
+  }
+
+  /**
+   * CWBA-698: with a schedule store shared by several servers, the audit value names the server that ran the job
+   * ({@code server=<Quartz instance id>}); otherwise {@code null}, as before.
+   */
+  static String serverForAudit( JobExecutionContext context ) {
+    try {
+      org.quartz.Scheduler scheduler = context.getScheduler();
+      if ( scheduler != null && scheduler.getMetaData().isJobStoreClustered() ) {
+        return "server=" + scheduler.getSchedulerInstanceId();
+      }
+    } catch ( Exception e ) {
+      // no server in the audit line
+    }
+    return null;
   }
 }

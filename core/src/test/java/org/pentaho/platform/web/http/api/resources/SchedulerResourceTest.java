@@ -408,6 +408,18 @@ public class SchedulerResourceTest {
     verify( schedulerResource, times( 1 ) ).buildPlainTextOkResponse( status );
   }
 
+  /** CWBA-397: a caller who is not an administrator gets 403 from start, pause and shutdown. */
+  @Test
+  public void testStartPauseShutdownForbidden() throws Exception {
+    Mockito.doThrow( new SecurityException() ).when( schedulerResource.schedulerService ).start();
+    Mockito.doThrow( new SecurityException() ).when( schedulerResource.schedulerService ).pause();
+    Mockito.doThrow( new SecurityException() ).when( schedulerResource.schedulerService ).shutdown();
+
+    assertEquals( 403, schedulerResource.start().getStatus() );
+    assertEquals( 403, schedulerResource.pause().getStatus() );
+    assertEquals( 403, schedulerResource.shutdown().getStatus() );
+  }
+
   @Test
   public void testShutdownError() throws Exception {
     SchedulerException mockSchedulerException = mock( SchedulerException.class );
@@ -926,7 +938,7 @@ public class SchedulerResourceTest {
     when( schedulerResource.schedulerService.updateJob( request ) )
       .thenThrow( new SchedulerException( new RuntimeException( "error" ) ) );
 
-    assertUpdateJob( request, INTERNAL_SERVER_ERROR, "error" );
+    assertUpdateJob( request, INTERNAL_SERVER_ERROR, "{\"code\":\"SCHEDULE_NOT_UPDATED\",\"message\":\"error\"}" );
   }
 
   @Test
@@ -935,7 +947,7 @@ public class SchedulerResourceTest {
     when( schedulerResource.schedulerService.updateJob( request ) )
       .thenThrow( new IOException( new RuntimeException( "error" ) ) );
 
-    assertUpdateJob( request, INTERNAL_SERVER_ERROR, "error" );
+    assertUpdateJob( request, INTERNAL_SERVER_ERROR, "{\"code\":\"SCHEDULE_NOT_UPDATED\",\"message\":\"error\"}" );
   }
 
   @Test
@@ -954,6 +966,33 @@ public class SchedulerResourceTest {
       .thenThrow( new IllegalAccessException( "error" ) );
 
     assertUpdateJob( request, FORBIDDEN, null );
+  }
+
+  /** CWBA-701: a schedule removed or replaced meanwhile answers 409 with JSON. */
+  @Test
+  public void updateJob_Returns409_WhenTheScheduleIsGone() throws Exception {
+    JobScheduleRequest request = new JobScheduleRequest();
+    when( schedulerResource.schedulerService.updateJob( request ) )
+      .thenThrow( new org.pentaho.platform.scheduler2.quartz.ScheduleGoneException( "admin\tr\tid" ) );
+
+    Response response = schedulerResource.updateJob( request );
+    assertEquals( 409, response.getStatus() );
+    assertEquals( "application/json", String.valueOf( response.getMediaType() ) );
+    assertTrue( String.valueOf( response.getEntity() ).startsWith( "{\"code\":\"SCHEDULE_GONE\"" ) );
+  }
+
+  /** CWBA-701: a request the service rejects answers 400 with JSON, not the container's HTML page. */
+  @Test
+  public void updateAndCreate_Return400Json_ForAnInvalidRequest() throws Exception {
+    JobScheduleRequest request = new JobScheduleRequest();
+    when( schedulerResource.schedulerService.updateJob( request ) ).thenThrow( new IllegalArgumentException( "no owner" ) );
+    when( schedulerResource.schedulerService.createJob( request ) ).thenThrow( new IllegalArgumentException( "no owner" ) );
+
+    for ( Response response : new Response[] { schedulerResource.updateJob( request ),
+      schedulerResource.createJob( request ) } ) {
+      assertEquals( 400, response.getStatus() );
+      assertEquals( "{\"code\":\"INVALID_SCHEDULE\",\"message\":\"no owner\"}", response.getEntity() );
+    }
   }
 
   private void assertUpdateJob( JobScheduleRequest request, Response.Status expectedStatus, String expectedResponse ) {
