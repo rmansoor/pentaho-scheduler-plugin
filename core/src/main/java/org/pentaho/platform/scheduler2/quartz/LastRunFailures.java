@@ -74,6 +74,12 @@ public class LastRunFailures implements JobListener {
   private final LongSupplier clock;
   private volatile boolean tableChecked;
 
+  /**
+   * CWBA-1013: on a retry of a failed run ({@link PerPersonRuns#RETRY_OF} set), whether the schedule it retries won't run
+   * again ("true"), so a failed retry is listed with the failed one-time schedules. Absent: it will run again.
+   */
+  static final String RETRY_ONCE = "helix.retryOnce";
+
   public LastRunFailures( SkippedRuns.Connections connections, String prefix, String schedName, LongSupplier clock ) {
     this.connections = connections;
     this.prefix = prefix;
@@ -110,7 +116,8 @@ public class LastRunFailures implements JobListener {
       } else {
         Object reason = context.get( REASON );
         failed( job, context.getFireTime() == null ? clock.getAsLong() : context.getFireTime().getTime(),
-          reason instanceof String ? (String) reason : null, original == null && wontRunAgain( context.getTrigger() ),
+          reason instanceof String ? (String) reason : null,
+          original == null ? wontRunAgain( context ) : retriesOnce( context ),
           nameOf( job ), inputFileOf( context ) );
       }
     } catch ( SQLException | RuntimeException e ) {
@@ -134,8 +141,32 @@ public class LastRunFailures implements JobListener {
     }
   }
 
-  private static boolean wontRunAgain( Trigger trigger ) {
-    return trigger != null && trigger.getNextFireTime() == null;
+  private static boolean retriesOnce( JobExecutionContext context ) {
+    Object once = context.getMergedJobDataMap() == null ? null : context.getMergedJobDataMap().get( RETRY_ONCE );
+    return once != null && Boolean.parseBoolean( String.valueOf( once ) );
+  }
+
+  /**
+   * Whether the run's schedule won't run again. A run started with Run now fires a manual trigger that never runs again,
+   * while the schedule's own trigger still does (CWBA-1013), so every trigger of the job counts.
+   */
+  static boolean wontRunAgain( JobExecutionContext context ) {
+    Trigger fired = context.getTrigger();
+    if ( fired != null && fired.getNextFireTime() != null ) {
+      return false;
+    }
+    try {
+      if ( context.getScheduler() != null && context.getJobDetail() != null ) {
+        for ( Trigger t : context.getScheduler().getTriggersOfJob( context.getJobDetail().getKey() ) ) {
+          if ( t.getNextFireTime() != null && ( fired == null || !t.getKey().equals( fired.getKey() ) ) ) {
+            return false;
+          }
+        }
+      }
+    } catch ( Exception e ) {
+      // the store can't be read: judge by the trigger that fired
+    }
+    return fired != null;
   }
 
   private static String nameOf( JobKey job ) {
