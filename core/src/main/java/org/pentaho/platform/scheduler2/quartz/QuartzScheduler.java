@@ -311,6 +311,42 @@ public class QuartzScheduler implements IScheduler {
    */
   protected Job createJob( String jobName, Map<String, Object> jobParams, IJobTrigger trigger,
                            IBackgroundExecutionStreamProvider outputStreamProvider ) throws SchedulerException {
+    return createJob( jobName, jobParams, trigger, outputStreamProvider, null );
+  }
+
+  /**
+   * Creates a job that may exist only once in the schedule store, such as a system job that every server creates at
+   * start-up when it finds none (CWBA-605). The job gets a fixed id instead of a random one, so when several servers
+   * sharing one store start together, the store keeps the first and refuses the others.
+   *
+   * @return the job, or {@code null} when a job with this name and owner already exists under its fixed id
+   */
+  public Job createJobOnce( String jobName, Class<? extends IAction> action, Map<String, Object> jobParams,
+                            IJobTrigger trigger ) throws SchedulerException {
+    if ( action == null ) {
+      throw new SchedulerException( Messages.getString( QUARTZ_SCHEDULER_ERROR_0003_ACTION_IS_NULL ) );
+    }
+    Map<String, Object> params = jobParams == null ? new HashMap<>() : new HashMap<>( jobParams );
+    params.put( IScheduler.RESERVEDMAPKEY_ACTIONCLASS, action.getName() );
+    try {
+      Job ret = createJob( jobName, params, trigger, null, ONCE_ID );
+      ret.setSchedulableClass( action.getName() );
+      return ret;
+    } catch ( SchedulerException e ) {
+      if ( e.getCause() instanceof ObjectAlreadyExistsException ) {
+        logger.info( "Job " + jobName + " already exists in the schedule store; not created again" );
+        return null;
+      }
+      throw e;
+    }
+  }
+
+  /** The id part of a job created by {@link #createJobOnce}. */
+  static final String ONCE_ID = "once";
+
+  private Job createJob( String jobName, Map<String, Object> jobParams, IJobTrigger trigger,
+                         IBackgroundExecutionStreamProvider outputStreamProvider, String fixedId )
+    throws SchedulerException {
 
     String curUser = getCurrentUser();
 
@@ -320,7 +356,18 @@ public class QuartzScheduler implements IScheduler {
       curUser = jobOwner.toString();
     }
 
-    QuartzJobKey jobId = new QuartzJobKey( jobName, curUser );
+    QuartzJobKey jobId = fixedId == null ? new QuartzJobKey( jobName, curUser )
+      : QuartzJobKey.withId( jobName, curUser, fixedId );
+    // CWBA-701: an edit that keeps the schedule's name and owner changes it in place, under its own id
+    JobKey replacing = REPLACING.get();
+    boolean inPlace = false;
+    if ( replacing != null && fixedId == null ) {
+      QuartzJobKey old = QuartzJobKey.parse( replacing.getName() );
+      if ( jobName.equals( old.getJobName() ) && curUser.equals( old.getUserName() ) ) {
+        jobId = old;
+        inPlace = true;
+      }
+    }
     logger.debug( " QuartzScheduler has received a request to createJob with jobId " + jobId );
 
     MutableTrigger quartzTrigger = createQuartzTrigger( trigger, jobId );
@@ -966,10 +1013,74 @@ public class QuartzScheduler implements IScheduler {
   /**
    * {@inheritDoc}
    */
+  /** CWBA-604: with a shared schedule store, pause and resume apply to every server; {@code null} otherwise. */
+  private volatile ClusterPause clusterPause;
+  /** CWBA-603: false on a server set not to run schedules (shared store only). */
+  private volatile boolean runsSchedules = true;
+
+  /** CWBA-504: each schedule's failed last run, in the schedule store; {@code null} without a database store. */
+  private volatile LastRunFailures lastRunFailures;
+
+  public LastRunFailures getLastRunFailures() {
+    return lastRunFailures;
+  }
+
+  public void setLastRunFailures( LastRunFailures lastRunFailures ) {
+    this.lastRunFailures = lastRunFailures;
+  }
+
+  /** A deleted schedule's failed run goes with it. Never fails the delete. */
+  private void forgetLastFailure( JobKey key ) {
+    LastRunFailures failures = lastRunFailures;
+    if ( failures == null ) {
+      return;
+    }
+    try {
+      failures.forget( key );
+    } catch ( java.sql.SQLException | RuntimeException e ) {
+      logger.warn( "Couldn't remove the last failed run of " + key + ": " + e.getMessage() );
+    }
+  }
+
+  /** CWBA-608: with a shared schedule store, what the console shows about it; {@code null} otherwise. */
+  private volatile SharedStoreStatus sharedStoreStatus;
+
+  public SharedStoreStatus getSharedStoreStatus() {
+    return sharedStoreStatus;
+  }
+
+  public void setSharedStoreStatus( SharedStoreStatus sharedStoreStatus ) {
+    this.sharedStoreStatus = sharedStoreStatus;
+  }
+
+  public ClusterPause getClusterPause() {
+    return clusterPause;
+  }
+
+  /** CWBA-603: whether this server runs schedules; see {@link RunSchedulesSwitch}. */
+  public void setRunsSchedules( boolean runsSchedules ) {
+    this.runsSchedules = runsSchedules;
+  }
+
+  public boolean isRunsSchedules() {
+    return runsSchedules;
+  }
+
+  public void setClusterPause( ClusterPause clusterPause ) {
+    this.clusterPause = clusterPause;
+  }
+
   public SchedulerStatus getStatus() throws SchedulerException {
     SchedulerStatus schedulerStatus = SchedulerStatus.STOPPED;
     try {
-      if ( getQuartzScheduler().isInStandbyMode() ) {
+      ClusterPause pause = clusterPause;
+      if ( pause != null && pause.isPaused() ) {
+        schedulerStatus = SchedulerStatus.PAUSED;
+      } else if ( pause != null && !runsSchedules ) {
+        // CWBA-603: this server never runs schedules; the shared store's other servers do, so users here see the
+        // shared scheduler's state, not this server's standby
+        schedulerStatus = SchedulerStatus.RUNNING;
+      } else if ( getQuartzScheduler().isInStandbyMode() ) {
         schedulerStatus = SchedulerStatus.PAUSED;
       } else if ( getQuartzScheduler().isStarted() ) {
         schedulerStatus = SchedulerStatus.RUNNING;

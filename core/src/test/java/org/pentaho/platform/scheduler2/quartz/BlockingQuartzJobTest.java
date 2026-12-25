@@ -172,6 +172,29 @@ public class BlockingQuartzJobTest {
     blockingJob.execute( context );
   }
 
+  /**
+   * CWBA-503: the blockout check lists every schedule. When that list fails (for example because a one-time schedule
+   * was deleted by Quartz while the list was made), the run that was only checking must not be lost: it is logged and
+   * the job runs, as when the blockout manager cannot be found.
+   */
+  @Test
+  public void testJobIsRunAndLoggedWhenTheBlockoutCheckFails() throws JobExecutionException {
+    BlockingQuartzJob blockingJob = createTestBlockingJob( false );
+    final RuntimeException listFailed = new NullPointerException( "jobDetail is null" );
+    mockery.checking( new Expectations() {
+      {
+        allowing( context ).getJobDetail();
+        will( returnValue( JobBuilder.newJob( BlockingQuartzJob.class ).withIdentity( "somejob" ).build() ) );
+        one( blockoutManager ).shouldFireNow();
+        will( throwException( listFailed ) );
+        one( logger ).warn( "Could not check the blockout times for job 'somejob'. Executing the job anyway",
+          listFailed );
+        one( underlyingJob ).execute( with( same( context ) ) );
+      }
+    } );
+    blockingJob.execute( context );
+  }
+
   private BlockingQuartzJob createTestBlockingJob( final boolean throwSchedulerException ) {
     return new BlockingQuartzJob() {
       @Override

@@ -67,10 +67,13 @@ public class BlockingQuartzJob implements Job {
                 + "' attempted to run during a blockout period.  This job was not executed" );
       }
     } catch ( ActionAdapterQuartzJob.LoggingJobExecutionException le ) {
-      // thrown by the execution code - if execution fails, there only thing we do is to write to pro_audit table failing message,
-      // no point in trying to execute the job again
+      // thrown by the execution code (and logged there). The job isn't run again: the exception doesn't ask Quartz to
+      // refire it. CWBA-731: it still goes to Quartz, so the job listeners (run journal, last-run failure) see the run
+      // failed rather than worked. The audit row is written first, in the finally block.
       end = System.currentTimeMillis();
       messageType = jobRestarted ? MessageTypes.RECREATED_INSTANCE_FAILED : MessageTypes.INSTANCE_FAILED;
+      le.setRefireImmediately( false );
+      throw le;
     } catch ( SchedulerException e ) {
       end = System.currentTimeMillis();
       messageType = jobRestarted ? MessageTypes.RECREATED_INSTANCE_FAILED : MessageTypes.INSTANCE_FAILED;
@@ -82,6 +85,21 @@ public class BlockingQuartzJob implements Job {
       messageType = jobRestarted ? MessageTypes.RECREATED_INSTANCE_END : MessageTypes.INSTANCE_END;
     } finally {
       makeAuditRecord( ( (float) ( end - start ) / 1000 ), messageType, jobExecutionContext );
+    }
+  }
+
+  /**
+   * Whether no blockout time stops the job now. The check lists every schedule, and a failure there (CWBA-503: a
+   * one-time schedule deleted by Quartz while the list was made) must not lose this run without a message: the
+   * failure is logged and the job runs, as when the blockout manager cannot be found.
+   */
+  private boolean shouldFireNow( IBlockoutManager blockoutManager, JobExecutionContext jobExecutionContext ) {
+    try {
+      return blockoutManager.shouldFireNow();
+    } catch ( RuntimeException e ) {
+      getLogger().warn( "Could not check the blockout times for job '"
+          + jobExecutionContext.getJobDetail().getKey().getName() + "'. Executing the job anyway", e );
+      return true;
     }
   }
 
@@ -124,7 +142,7 @@ public class BlockingQuartzJob implements Job {
         jobDataMap.get( QuartzScheduler.RESERVEDMAPKEY_ACTIONID ) != null ? jobDataMap.get( QuartzScheduler.RESERVEDMAPKEY_ACTIONID ).toString() : "",
         messageType,
         jobDataMap.get( "lineage-id" ) != null ? jobDataMap.get( "lineage-id" ).toString() : "",
-        null,
+        serverForAudit( jobExecutionContext ),
         time,
         null ); //$NON-NLS-1$
     }

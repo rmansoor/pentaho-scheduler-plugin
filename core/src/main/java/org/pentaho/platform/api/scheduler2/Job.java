@@ -65,6 +65,28 @@ public class Job implements IJob {
 
   JobState state = JobState.UNKNOWN;
 
+  /** CWBA-608: the latest due time that didn't run, on a shared schedule store; {@code null} otherwise. */
+  LastSkipped lastSkipped;
+
+  /** CWBA-504: the last run, when it failed; {@code null} otherwise. */
+  LastFailure lastFailure;
+
+  public LastFailure getLastFailure() {
+    return lastFailure;
+  }
+
+  public void setLastFailure( LastFailure lastFailure ) {
+    this.lastFailure = lastFailure;
+  }
+
+  public LastSkipped getLastSkipped() {
+    return lastSkipped;
+  }
+
+  public void setLastSkipped( LastSkipped lastSkipped ) {
+    this.lastSkipped = lastSkipped;
+  }
+
   /**
    * @return the trigger that determines when the job executes
    */

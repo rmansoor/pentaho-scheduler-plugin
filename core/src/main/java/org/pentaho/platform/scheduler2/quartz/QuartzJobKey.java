@@ -65,6 +65,16 @@ public class QuartzJobKey {
   }
 
   /**
+   * A key with a fixed id part instead of a random one, for a job that may exist only once in the schedule store
+   * (CWBA-605).
+   */
+  static QuartzJobKey withId( String jobName, String username, String id ) throws SchedulerException {
+    QuartzJobKey key = new QuartzJobKey( jobName, username );
+    key.randomUuid = id;
+    return key;
+  }
+
+  /**
    * Parses an existing jobId into a {@link QuartzJobKey}
    * 
    * @param jobId
