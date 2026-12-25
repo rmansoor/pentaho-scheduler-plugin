@@ -20,6 +20,9 @@
 
 package org.pentaho.platform.scheduler2.action;
 
+import org.pentaho.platform.api.repository2.unified.ISourcesStreamEvents;
+import org.pentaho.platform.api.repository2.unified.IStreamListener;
+
 import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;

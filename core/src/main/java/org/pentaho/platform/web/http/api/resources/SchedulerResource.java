@@ -46,6 +46,8 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.Response.Status;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -1869,6 +1871,10 @@ public class SchedulerResource implements ISchedulerResource {
 
   protected Response buildStatusResponse( Status status ) {
     return Response.status( status ).build();
+  }
+
+  protected Response buildStatusResponse( Status status, Object entity ) {
+    return Response.status( status ).entity( entity ).build();
   }
 
   protected Response buildPlainTextStatusResponse( Status status ) {

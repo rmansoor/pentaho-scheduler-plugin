@@ -376,7 +376,7 @@ public class QuartzScheduler implements IScheduler {
   public Job createJobOnce( String jobName, Class<? extends IAction> action, Map<String, Object> jobParams,
                             IJobTrigger trigger ) throws SchedulerException {
     if ( action == null ) {
-      throw new SchedulerException( Messages.getString( QUARTZ_SCHEDULER_ERROR_0003_ACTION_IS_NULL ) );
+      throw new SchedulerException( Messages.getInstance().getString( "QuartzScheduler.ERROR_0003_ACTION_IS_NULL" ) ); //$NON-NLS-1$
     }
     Map<String, Object> params = jobParams == null ? new HashMap<>() : new HashMap<>( jobParams );
     params.put( IScheduler.RESERVEDMAPKEY_ACTIONCLASS, action.getName() );
@@ -493,6 +493,15 @@ public class QuartzScheduler implements IScheduler {
   }
 
   /** CWBA-701: the job being replaced by the edit running on this thread, if any. */
+  /** helix-10.1: guards reading and rewriting a job's details (our own code takes it; CWBA-602/CWBA-606). */
+  private final java.util.concurrent.locks.ReadWriteLock jobDetailLock =
+    new java.util.concurrent.locks.ReentrantReadWriteLock();
+
+  /** helix-10.1: a job's details from the Quartz scheduler, or null when the job does not exist. */
+  private JobDetail getJobDetail( JobKey jobKey ) throws org.quartz.SchedulerException {
+    return getQuartzScheduler().getJobDetail( jobKey );
+  }
+
   private static final ThreadLocal<JobKey> REPLACING = new ThreadLocal<>();
   private static final ThreadLocal<Boolean> REPLACED_IN_PLACE = new ThreadLocal<>();
 

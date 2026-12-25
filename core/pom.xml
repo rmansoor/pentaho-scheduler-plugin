@@ -232,6 +232,19 @@
       <!-- the server's own; the run-now endpoint (CWBA-614) audits the client's address -->
       <scope>provided</scope>
     </dependency>
+    <!-- helix-10.1: DefaultSchedulerServiceTest (upstream 7a4db41f) is a JUnit 5 test; vintage keeps the JUnit 4 tests -->
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>${junit-jupiter.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.vintage</groupId>
+      <artifactId>junit-vintage-engine</artifactId>
+      <version>${junit-jupiter.version}</version>
+      <scope>test</scope>
+    </dependency>
     <!-- helix-10.1: a jakarta.ws.rs RuntimeDelegate for tests that build Response objects -->
     <dependency>
       <groupId>org.glassfish.jersey.core</groupId>

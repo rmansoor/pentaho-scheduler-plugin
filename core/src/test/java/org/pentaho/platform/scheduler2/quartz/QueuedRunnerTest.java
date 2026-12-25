@@ -59,7 +59,7 @@ public class QueuedRunnerTest {
   private MockedStatic<PentahoSystem> pentahoSystem;
   private MockedStatic<WorkItemLifecycleEventUtil> workItems;
   private final IActionInvoker invoker = mock( IActionInvoker.class );
-  private final ActionAdapterQuartzJobTest.Counted action = mock( ActionAdapterQuartzJobTest.Counted.class,
+  private final CountedAction action = mock( CountedAction.class,
     Mockito.CALLS_REAL_METHODS );
   private final List<String> heard = new ArrayList<>();
   private final List<JobExecutionContext> contexts = new ArrayList<>();

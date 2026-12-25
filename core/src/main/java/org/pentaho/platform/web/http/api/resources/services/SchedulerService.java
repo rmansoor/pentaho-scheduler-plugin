@@ -106,7 +106,7 @@ public class SchedulerService implements ISchedulerServicePlugin {
     // CWBA-404: a request that names no owner (an imported schedule, a script) is owned by the caller, as the
     // scheduler already does for the job itself; before, the output path check failed on the missing owner.
     if ( !hasActionUser( scheduleRequest ) ) {
-      addJobScheduleParam( scheduleRequest,
+      scheduleRequest.getJobParameters().add(
         getJobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, getSession().getName() ) );
     }
 

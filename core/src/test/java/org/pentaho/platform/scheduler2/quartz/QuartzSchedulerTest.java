@@ -21,6 +21,9 @@
 
 package org.pentaho.platform.scheduler2.quartz;
 
+import org.quartz.JobDetail;
+import org.quartz.Scheduler;
+
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Ignore;
