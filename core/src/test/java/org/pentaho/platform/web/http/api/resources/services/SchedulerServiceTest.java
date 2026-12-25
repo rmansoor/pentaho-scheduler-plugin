@@ -65,6 +65,7 @@ import org.pentaho.platform.api.repository2.unified.webservices.RepositoryFileDt
 import org.pentaho.platform.api.scheduler2.IBackgroundExecutionStreamProvider;
 import org.pentaho.platform.api.scheduler2.IBlockoutManager;
 import org.pentaho.platform.api.scheduler2.IJobFilter;
+import org.pentaho.platform.api.scheduler2.IJobScheduleParam;
 import org.pentaho.platform.api.scheduler2.IJobTrigger;
 import org.pentaho.platform.api.scheduler2.IScheduler;
 import org.pentaho.platform.api.scheduler2.IJob;
@@ -222,6 +223,48 @@ public class SchedulerServiceTest {
     }
   }
 
+  /** CWBA-404: a request that names no owner (an imported schedule) is owned by the caller. */
+  @Test
+  public void testCreateJobWithoutOwnerIsOwnedByTheCaller() throws Exception {
+    JobScheduleRequest scheduleRequest = getBasicRequest();
+    IPentahoSession session = mock( IPentahoSession.class );
+    doReturn( "suzy" ).when( session ).getName();
+    doReturn( session ).when( schedulerService ).getSession();
+
+    runWithCreateJobMocks( () -> assertNotNull( schedulerService.createJob( scheduleRequest ) ) );
+
+    assertEquals( "suzy", ownerOf( scheduleRequest ) );
+  }
+
+  /** CWBA-404: a blank owner counts as none; a named owner is kept (who may name one is checked elsewhere). */
+  @Test
+  public void testCreateJobKeepsANamedOwnerAndReplacesABlankOne() throws Exception {
+    IPentahoSession session = mock( IPentahoSession.class );
+    doReturn( "suzy" ).when( session ).getName();
+    doReturn( session ).when( schedulerService ).getSession();
+
+    JobScheduleRequest named = getBasicRequest();
+    named.getJobParameters().add( new JobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, "pat" ) );
+    JobScheduleRequest blank = getBasicRequest();
+    blank.getJobParameters().add( new JobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, "  " ) );
+
+    runWithCreateJobMocks( () -> {
+      schedulerService.createJob( named );
+      schedulerService.createJob( blank );
+    } );
+
+    assertEquals( "pat", ownerOf( named ) );
+    assertEquals( "suzy", ownerOf( blank ) );
+  }
+
+  private static Object ownerOf( JobScheduleRequest request ) {
+    return request.getJobParameters().stream()
+      .filter( p -> IScheduler.RESERVEDMAPKEY_ACTIONUSER.equals( p.getName() ) )
+      .map( IJobScheduleParam::getValue ).reduce( ( a, b ) -> {
+        throw new AssertionError( "two owners" );
+      } ).orElse( null );
+  }
+
   @Test
   public void testCreateJobException() throws Exception {
 
@@ -317,6 +360,16 @@ public class SchedulerServiceTest {
     verify( schedulerService.scheduler, times( 4 ) ).getJob( nullable( String.class ) );
     verify( schedulerService.scheduler, times( 2 ) ).triggerNow( nullable( String.class ) );
     verify( schedulerService.policy, times( 2 ) ).isAllowed( nullable( String.class ) );
+  }
+
+  @Test
+  public void testTriggerNowMissingSchedule() throws Exception {
+    IPentahoSession mockSession = mock( IPentahoSession.class );
+    Mockito.lenient().doReturn( mockSession ).when( schedulerService ).getSession();
+    doReturn( null ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
+
+    schedulerService.triggerNow( "id" );
+    verify( schedulerService.scheduler, times( 0 ) ).triggerNow( nullable( String.class ) );
   }
 
   @Test
@@ -478,34 +531,59 @@ public class SchedulerServiceTest {
       //Should go here
     }
 
-    verify( schedulerService.policy ).isAllowed( SchedulerAction.NAME );
     verify( schedulerService.scheduler ).start();
   }
 
   @Test
   public void testPause() throws SchedulerException {
-    doReturn( true ).when( schedulerService.policy ).isAllowed( SchedulerAction.NAME );
+    doReturn( true ).when( schedulerService.policy ).isAllowed( AdministerSecurityAction.NAME );
 
     doNothing().when( schedulerService.scheduler ).pause();
 
     doReturn( IScheduler.SchedulerStatus.PAUSED ).when( schedulerService.scheduler ).getStatus();
 
-    //Test 1
-    String state = schedulerService.pause();
+    assertEquals( "PAUSED", schedulerService.pause() );
 
-    assertEquals( "PAUSED", state );
-
-    //Test 2
-    doReturn( IScheduler.SchedulerStatus.RUNNING ).when( schedulerService.scheduler ).getStatus();
-    doReturn( false ).when( schedulerService.policy ).isAllowed( SchedulerAction.NAME );
-
-    state = schedulerService.pause();
-
-    assertEquals( "RUNNING", state );
-
-    verify( schedulerService.policy, times( 2 ) ).isAllowed( SchedulerAction.NAME );
     verify( schedulerService.scheduler, times( 1 ) ).pause();
-    verify( schedulerService.scheduler, times( 2 ) ).getStatus();
+    verify( schedulerService.scheduler, times( 1 ) ).getStatus();
+  }
+
+  /** CWBA-604: with a shared store, Pause and Resume apply to every server, and only administrators may use them. */
+  @Test
+  public void testPauseAndStartForAllServers() throws Exception {
+    org.pentaho.platform.scheduler2.quartz.QuartzScheduler quartz =
+      mock( org.pentaho.platform.scheduler2.quartz.QuartzScheduler.class );
+    org.pentaho.platform.scheduler2.quartz.ClusterPause pause =
+      mock( org.pentaho.platform.scheduler2.quartz.ClusterPause.class );
+    doReturn( pause ).when( quartz ).getClusterPause();
+    doReturn( IScheduler.SchedulerStatus.PAUSED ).when( quartz ).getStatus();
+    schedulerService.scheduler = quartz;
+    IPentahoSession session = mock( IPentahoSession.class );
+    doReturn( "admin" ).when( session ).getName();
+    doReturn( session ).when( schedulerService ).getSession();
+
+    doReturn( false ).when( schedulerService.policy ).isAllowed( AdministerSecurityAction.NAME );
+    try {
+      schedulerService.pause();
+      fail();
+    } catch ( SecurityException e ) {
+      // CWBA-397
+    }
+    try {
+      schedulerService.start();
+      fail();
+    } catch ( SecurityException e ) {
+      // CWBA-397
+    }
+    verify( pause, times( 0 ) ).setPaused( anyBoolean(), any() );
+
+    doReturn( true ).when( schedulerService.policy ).isAllowed( AdministerSecurityAction.NAME );
+    assertEquals( "PAUSED", schedulerService.pause() );
+    verify( pause ).setPaused( true, "admin" );
+    schedulerService.start();
+    verify( pause ).setPaused( false, "admin" );
+    verify( quartz, times( 0 ) ).pause();
+    verify( quartz, times( 0 ) ).start();
   }
 
   @Test
@@ -576,7 +654,7 @@ public class SchedulerServiceTest {
 
   @Test
   public void testPauseException() throws SchedulerException {
-    doReturn( true ).when( schedulerService.policy ).isAllowed( SchedulerAction.NAME );
+    doReturn( true ).when( schedulerService.policy ).isAllowed( AdministerSecurityAction.NAME );
 
     doThrow( new SchedulerException( "" ) ).when( schedulerService.scheduler ).pause();
 

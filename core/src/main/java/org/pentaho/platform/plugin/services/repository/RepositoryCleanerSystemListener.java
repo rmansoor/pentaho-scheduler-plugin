@@ -177,7 +177,16 @@ public class RepositoryCleanerSystemListener implements IPluginLifecycleListener
     IJobTrigger trigger = findJobTrigger();
     if ( trigger != null ) {
       logger.info( "Creating new job with trigger: " + trigger );
-      scheduler.createJob( RepositoryGcJob.JOB_NAME, RepositoryGcJob.class, null, trigger );
+      if ( scheduler instanceof QuartzScheduler ) {
+        // CWBA-605: servers sharing one schedule store that start together all find no job; a fixed id lets the
+        // store keep one GC job instead of one per server
+        if ( ( (QuartzScheduler) scheduler ).createJobOnce( RepositoryGcJob.JOB_NAME, RepositoryGcJob.class, null,
+          trigger ) == null ) {
+          logger.info( "Another server has just created the repository GC job" );
+        }
+      } else {
+        scheduler.createJob( RepositoryGcJob.JOB_NAME, RepositoryGcJob.class, null, trigger );
+      }
     }
   }
 

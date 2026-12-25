@@ -20,15 +20,18 @@
 
 package org.pentaho.platform.web.http.api.resources;
 
+import org.pentaho.platform.scheduler2.quartz.ScheduleGoneException;
+import java.util.LinkedHashMap;
 import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 import static jakarta.ws.rs.core.MediaType.APPLICATION_XML;
 import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN;
+import static jakarta.ws.rs.core.Response.Status.BAD_REQUEST;
 import static jakarta.ws.rs.core.Response.Status.FORBIDDEN;
+import static jakarta.ws.rs.core.Response.Status.INTERNAL_SERVER_ERROR;
 import static jakarta.ws.rs.core.Response.Status.UNAUTHORIZED;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 
 import jakarta.ws.rs.Consumes;
@@ -562,7 +565,7 @@ public class SchedulerResource implements ISchedulerResource {
   } )
   public List<Job> getJobs( @DefaultValue( "false" ) @QueryParam( "asCronString" ) Boolean asCronString ) {
     try {
-      return (List<Job>)(List<?>) schedulerService.getJobs();
+      return withLastFailure( withLastSkipped( (List<Job>)(List<?>) schedulerService.getJobs() ) );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
@@ -672,7 +675,7 @@ public class SchedulerResource implements ISchedulerResource {
   public List<Job> getAllJobs() {
     try {
       if ( PentahoSystem.get( IAuthorizationPolicy.class ).isAllowed( "org.pentaho.scheduler.manage" ) ) {
-        return (List<Job>)(List<?>) schedulerService.getJobs();
+        return withLastFailure( withLastSkipped( (List<Job>)(List<?>) schedulerService.getJobs() ) );
       } else {
         throw new PermissionDeniedException();
       }

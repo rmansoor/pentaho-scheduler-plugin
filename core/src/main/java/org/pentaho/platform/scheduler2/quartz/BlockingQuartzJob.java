@@ -56,7 +56,7 @@ public class BlockingQuartzJob implements Job {
     long start = System.currentTimeMillis();
     long end = start;
     try {
-      if ( getBlockoutManager().shouldFireNow() || isBlockoutAction( jobExecutionContext ) ) { // We should always let the blockouts fire //$NON-NLS-1$
+      if ( shouldFireNow( getBlockoutManager(), jobExecutionContext ) || isBlockoutAction( jobExecutionContext ) ) { // We should always let the blockouts fire //$NON-NLS-1$
         makeAuditRecord( 0, messageType, jobExecutionContext );
         createUnderlyingJob().execute( jobExecutionContext );
         end = System.currentTimeMillis();

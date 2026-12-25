@@ -466,7 +466,12 @@ public class QuartzScheduler implements IScheduler {
         }
       }
 
-      scheduler.scheduleJob( jobDetail, quartzTrigger );
+      if ( inPlace ) {
+        replaceInPlace( scheduler, jobDetail, quartzTrigger, triggerCalendar != null );
+        REPLACED_IN_PLACE.set( Boolean.TRUE );
+      } else {
+        scheduler.scheduleJob( jobDetail, quartzTrigger );
+      }
 
       logger.debug( MessageFormat.format( "Scheduled job {0} successfully", jobId.toString() ) ); //$NON-NLS-1$
     } catch ( org.quartz.SchedulerException e ) {
@@ -711,16 +716,20 @@ public class QuartzScheduler implements IScheduler {
             if ( "MANUAL_TRIGGER".equals( trigger.getKey().getGroup() ) ) {
               continue;
             }
+            JobDetail jobDetail = scheduler.getJobDetail( jobKey );
+            if ( jobDetail == null ) {
+              // Deleted since the keys were listed: Quartz removes a one-time schedule as soon as it has run, and this
+              // list is made before every run (blockout check), so this happens whenever schedules end together.
+              logger.debug( "Job deleted while the jobs were listed, left out: " + jobKey );
+              continue;
+            }
             Job job = new Job();
             job.setGroupName( groupName );
-            JobDetail jobDetail = scheduler.getJobDetail( jobKey );
-            if ( jobDetail != null ) {
-              job.setUserName( jobDetail.getKey().getGroup() );
-              JobDataMap jobDataMap = jobDetail.getJobDataMap();
-              if ( jobDataMap != null ) {
-                Map<String, Object> wrappedMap = jobDataMap.getWrappedMap();
-                job.setJobParams( wrappedMap );
-              }
+            job.setUserName( jobDetail.getKey().getGroup() );
+            JobDataMap jobDataMap = jobDetail.getJobDataMap();
+            if ( jobDataMap != null ) {
+              Map<String, Object> wrappedMap = jobDataMap.getWrappedMap();
+              job.setJobParams( wrappedMap );
             }
 
             job.setJobId( jobId );

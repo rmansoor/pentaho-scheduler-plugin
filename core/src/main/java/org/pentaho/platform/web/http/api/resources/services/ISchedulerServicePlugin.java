@@ -108,7 +108,7 @@ public interface ISchedulerServicePlugin {
   List<RepositoryFileDto> doGetGeneratedContentForSchedule( String lineageId ) throws FileNotFoundException;
 
   IScheduler getScheduler();
-}
+
 
 
   /** CWBA-614: runs a schedule now for {@code POST /jobs/run-now}; see {@link RunNow}. */
@@ -120,3 +120,4 @@ public interface ISchedulerServicePlugin {
   default boolean administersSecurity() {
     return false;
   }
+}
