@@ -14,7 +14,7 @@
  * See the GNU Lesser General Public License for more details.
  *
  *
- * Copyright (c) 2002-2023 Hitachi Vantara. All rights reserved.
+ * Copyright (c) 2002-2024 Hitachi Vantara. All rights reserved.
  *
  */
 
@@ -145,7 +145,7 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
     IJobTrigger jobTrigger = SchedulerResourceUtil.convertScheduleRequestToJobTrigger( scheduleRequest, scheduler );
 
-    HashMap<String, Serializable> parameterMap = new HashMap<>();
+    HashMap<String, Object> parameterMap = new HashMap<>();
 
     List<IJobScheduleParam> parameters = (ArrayList<IJobScheduleParam>)(ArrayList<?>) scheduleRequest.getJobParameters();
     for ( IJobScheduleParam param : parameters ) {
@@ -219,8 +219,8 @@ public class SchedulerService implements ISchedulerServicePlugin {
    * @return
    * @throws SchedulerException
    */
-  protected IJob schedulerCreateJob( String jobName, String action, Map<String, Serializable> jobParams,
-                        IJobTrigger trigger, final String inputFilePath, final String outputFilePath,
+  protected IJob schedulerCreateJob( String jobName, String action, Map<String, Object> jobParams,
+                                     IJobTrigger trigger, final String inputFilePath, final String outputFilePath,
                                      JobScheduleRequest jobScheduleRequest ) throws SchedulerException {
     return getScheduler().createJob( jobName, action, jobParams, trigger,
       createIBackgroundExecutionStreamProvider( inputFilePath, outputFilePath, jobScheduleRequest ) );
@@ -425,8 +425,9 @@ public class SchedulerService implements ISchedulerServicePlugin {
     }
     if ( canAdminister() || getSession().getName().equals( job.getUserName() ) ) {
       for ( String key : job.getJobParams().keySet() ) {
-        Serializable value = job.getJobParams().get( key );
-        if ( value != null && value.getClass() != null && value.getClass().isArray() ) {
+        Serializable value = (Serializable) job.getJobParams().get( key );
+
+        if ( value != null && value.getClass().isArray() ) {
           String[] sa = ( new String[ 0 ] ).getClass().cast( value );
           ArrayList<String> list = new ArrayList<>();
           for ( int i = 0; i < sa.length; i++ ) {
@@ -598,8 +599,8 @@ public class SchedulerService implements ISchedulerServicePlugin {
     return SchedulerResourceUtil.isPdiFile( file );
   }
 
-  protected HashMap<String, Serializable> handlePDIScheduling( RepositoryFile file,
-                                                               HashMap<String, Serializable> parameterMap,
+  protected HashMap<String, Object> handlePDIScheduling( RepositoryFile file,
+                                                               HashMap<String, Object> parameterMap,
                                                                Map<String, String> pdiParameters ) {
     return SchedulerResourceUtil.handlePDIScheduling( file, parameterMap, pdiParameters );
   }

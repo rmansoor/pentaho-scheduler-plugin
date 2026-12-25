@@ -20,6 +20,7 @@
 
 package org.pentaho.platform.scheduler2.ws;
 
+import com.google.common.annotations.VisibleForTesting;
 import java.io.Serializable;
 import java.util.HashMap;
 import java.util.Map;
@@ -86,8 +87,8 @@ public class DefaultSchedulerService implements ISchedulerService {
 
     IJob job = null;
     try {
-      IScheduler scheduler = PentahoSystem.get( IScheduler.class, "IScheduler2", null ); //$NON-NLS-1$
-      Map<String, Serializable> properJobParams = toProperMap( jobParams );
+      IScheduler scheduler = getScheduler2();
+      Map<String, Object> properJobParams = toProperMap( jobParams );
       scheduler.validateJobParams( properJobParams );
       job = scheduler.createJob( jobName, getDefaultActionId(), properJobParams, trigger );
     } catch ( SchedulerException e ) {
@@ -101,8 +102,8 @@ public class DefaultSchedulerService implements ISchedulerService {
     throws SchedulerException {
     logger.debug( "Creating job with schedule " + trigger.toString() ); //$NON-NLS-1$
     try {
-      IScheduler scheduler = PentahoSystem.get( IScheduler.class, "IScheduler2", null ); //$NON-NLS-1$
-      Map<String, Serializable> properJobParams = toProperMap( jobParams );
+      IScheduler scheduler = getScheduler2();
+      Map<String, Object> properJobParams = toProperMap( jobParams );
       scheduler.updateJob( jobId, properJobParams, trigger );
     } catch ( SchedulerException e ) {
       logger.error( e.getMessage(), e ); // temporary error logging.. this needs to become an aspect
@@ -222,8 +223,32 @@ public class DefaultSchedulerService implements ISchedulerService {
     updateJob( jobId, jobParams, trigger );
   }
 
-  private Map<String, Serializable> toProperMap( Map<String, ParamValue> liteMap ) {
-    Map<String, Serializable> ret = new HashMap<String, Serializable>();
+  /**
+   * Helper function that calls {@link PentahoSystem#get(Class, String, IPentahoSession)}
+   */
+  @VisibleForTesting
+  IScheduler getScheduler2() {
+    return PentahoSystem.get( IScheduler.class, "IScheduler2", null );
+  }
+
+  /**
+   * Helper function that calls {@link PentahoSessionHolder#getSession()}
+   */
+  @VisibleForTesting
+  IPentahoSession getPentahoSession() {
+    return PentahoSessionHolder.getSession();
+  }
+
+  /**
+   * Helper function that calls {@link PentahoSystem#get(Class)}
+   */
+  @VisibleForTesting
+  IAuthorizationPolicy getAuthorizationPolicy() {
+    return PentahoSystem.get( IAuthorizationPolicy.class );
+  }
+
+  private Map<String, Object> toProperMap( Map<String, ParamValue> liteMap ) {
+    Map<String, Object> ret = new HashMap<>();
     for ( Map.Entry<String, ParamValue> entry : liteMap.entrySet() ) {
       ParamValue val = entry.getValue();
       if ( val instanceof StringParamValue ) {
