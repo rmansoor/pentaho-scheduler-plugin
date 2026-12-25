@@ -20,6 +20,7 @@
 
 package org.pentaho.platform.scheduler2.quartz;
 
+import org.quartz.JobBuilder;
 import static org.junit.Assert.assertEquals;
 
 import org.apache.commons.logging.Log;

@@ -483,7 +483,7 @@ public class QuartzScheduler implements IScheduler {
     job.setJobParams( jobParams );
     job.setJobTrigger( (JobTrigger) trigger );
     job.setNextRun( quartzTrigger.getNextFireTime() );
-    job.setLastRun( quartzTrigger.getPreviousFireTime() );
+    job.setLastRun( getLastRun( quartzTrigger ) );
     job.setJobId( jobId.toString() );
     job.setJobName( jobName );
     job.setUserName( curUser );
@@ -493,6 +493,9 @@ public class QuartzScheduler implements IScheduler {
   }
 
   /** CWBA-701: the job being replaced by the edit running on this thread, if any. */
+  /** Job data key holding the {@link Date} the job last really executed. Kept as stored by earlier servers. */
+  public static final String RESERVEDMAPKEY_LAST_EXECUTION_TIME = "QuartzScheduler-LastExecutionTime";
+
   /** helix-10.1: guards reading and rewriting a job's details (our own code takes it; CWBA-602/CWBA-606). */
   private final java.util.concurrent.locks.ReadWriteLock jobDetailLock =
     new java.util.concurrent.locks.ReentrantReadWriteLock();
@@ -745,7 +748,7 @@ public class QuartzScheduler implements IScheduler {
             setJobTrigger( scheduler, job, trigger );
             job.setJobName( QuartzJobKey.parse( jobId ).getJobName() );
             setJobNextRun( job, trigger );
-            job.setLastRun( trigger.getPreviousFireTime() );
+            job.setLastRun( lastRunOf( jobDetail ) );
             if ( ( filter == null ) || filter.accept( job ) ) {
               jobs.add( job );
             }
@@ -760,12 +763,69 @@ public class QuartzScheduler implements IScheduler {
   }
 
   protected void setJobNextRun( Job job, Trigger trigger ) {
-    //if getNextFireTime() is in the future, then we use it
-    //if it is in past, we call getFireTimeAfter( new Date() ) to get the correct next date from today on
+    // the next fire time if it is in the future; otherwise the first fire time after now (null when there is none)
+    Date now = new Date();
     Date nextFire = trigger.getNextFireTime();
-    job.setNextRun( nextFire != null && ( nextFire.getTime() < new Date().getTime() )
-      ? trigger.getFireTimeAfter( new Date() )
-      : nextFire );
+    if ( nextFire != null && nextFire.getTime() >= now.getTime() ) {
+      job.setNextRun( nextFire );
+    } else {
+      job.setNextRun( trigger.getFireTimeAfter( now ) );
+    }
+  }
+
+  /** The date stored in the job's data as its last real execution; null when missing or not a Date. */
+  private static Date lastRunOf( JobDetail jobDetail ) {
+    if ( jobDetail == null || jobDetail.getJobDataMap() == null ) {
+      return null;
+    }
+    Object value = jobDetail.getJobDataMap().get( RESERVEDMAPKEY_LAST_EXECUTION_TIME );
+    return value instanceof Date ? (Date) value : null;
+  }
+
+  /** The last time the trigger's job really executed, or null (never ran, or the job is gone). */
+  protected Date getLastRun( Trigger trigger ) {
+    try {
+      if ( trigger == null || trigger.getJobKey() == null ) {
+        return null;
+      }
+      return lastRunOf( getJobDetail( trigger.getJobKey() ) );
+    } catch ( org.quartz.SchedulerException e ) {
+      logger.warn( "Could not read the last run of " + trigger.getJobKey(), e );
+      return null;
+    }
+  }
+
+  /**
+   * Records the time a job really executed, in place: the job's details are replaced (same class, identity, durability,
+   * recovery flag and description) and the triggers are not touched. An older date never replaces a newer one.
+   */
+  protected void saveExecutionDate( JobKey jobKey, Date executionDate ) throws org.quartz.SchedulerException {
+    jobDetailLock.writeLock().lock();
+    try {
+      Scheduler scheduler = getQuartzScheduler();
+      JobDetail old = scheduler.getJobDetail( jobKey );
+      if ( old == null ) {
+        return;
+      }
+      Date stored = lastRunOf( old );
+      if ( stored != null && stored.after( executionDate ) ) {
+        return;
+      }
+      JobDataMap data = new JobDataMap( new HashMap<>( old.getJobDataMap().getWrappedMap() ) );
+      data.put( RESERVEDMAPKEY_LAST_EXECUTION_TIME, executionDate );
+      JobBuilder builder = JobBuilder.newJob( old.getJobClass() ).withIdentity( jobKey ).usingJobData( data )
+        .storeDurably( old.isDurable() ).requestRecovery( old.requestsRecovery() );
+      if ( old.getDescription() != null ) {
+        builder.withDescription( old.getDescription() );
+      }
+      scheduler.addJob( builder.build(), true, true );
+      if ( !old.isDurable() && scheduler.getTriggersOfJob( jobKey ).isEmpty() ) {
+        // removed by another server between the read and the store (CWBA-602): a removed schedule stays removed
+        scheduler.deleteJob( jobKey );
+      }
+    } finally {
+      jobDetailLock.writeLock().unlock();
+    }
   }
 
   private void setJobTrigger( Scheduler scheduler, Job job, Trigger trigger ) throws SchedulerException,
@@ -839,7 +899,7 @@ public class QuartzScheduler implements IScheduler {
 
     job.setJobName( QuartzJobKey.parse( job.getJobId() ).getJobName() );
     job.setNextRun( trigger.getNextFireTime() );
-    job.setLastRun( trigger.getPreviousFireTime() );
+    job.setLastRun( getLastRun( trigger ) );
 
   }
 
@@ -925,12 +985,35 @@ public class QuartzScheduler implements IScheduler {
    * {@inheritDoc}
    */
   public void resumeJob( String jobId ) throws SchedulerException {
+    jobDetailLock.writeLock().lock();
     try {
       Scheduler scheduler = getQuartzScheduler();
-      scheduler.resumeJob( new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() ) );
+      JobKey jobKey = new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() );
+      if ( scheduler.getJobDetail( jobKey ) == null ) {
+        return; // removed meanwhile: do not bring it back
+      }
+      Date now = new Date();
+      for ( Trigger trigger : scheduler.getTriggersOfJob( jobKey ) ) {
+        // Quartz would fire a late calendar-interval trigger at once on resume: start it at its next future time
+        Date future = trigger.getNextFireTime();
+        if ( future != null && future.before( now ) ) {
+          future = trigger.getFireTimeAfter( now );
+        }
+        if ( future == null ) {
+          continue;
+        }
+        boolean paused = scheduler.getTriggerState( trigger.getKey() ) == Trigger.TriggerState.PAUSED;
+        Trigger rebuilt = trigger.getTriggerBuilder().startAt( future ).build();
+        if ( scheduler.rescheduleJob( trigger.getKey(), rebuilt ) != null && paused ) {
+          scheduler.pauseTrigger( trigger.getKey() );
+        }
+      }
+      scheduler.resumeJob( jobKey );
     } catch ( org.quartz.SchedulerException e ) {
       throw new SchedulerException( Messages.getInstance().getString(
         "QuartzScheduler.ERROR_0005_FAILED_TO_RESUME_JOBS" ), e ); //$NON-NLS-1$
+    } finally {
+      jobDetailLock.writeLock().unlock();
     }
   }
 

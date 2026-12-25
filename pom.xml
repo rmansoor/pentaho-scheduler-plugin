@@ -28,6 +28,8 @@
     <jaxb-runtime.version>4.0.5</jaxb-runtime.version>
     <jersey.version>3.1.11</jersey.version>
     <junit-jupiter.version>5.10.2</junit-jupiter.version>
+    <!-- the JUnit 5 vintage engine needs JUnit 4.12 or later -->
+    <junit.version>4.13.2</junit.version>
     <ehcache-core.version>2.5.1</ehcache-core.version>
     <quartz.version>2.3.2</quartz.version>
     <quartz-oracle.version>2.1.7</quartz-oracle.version>

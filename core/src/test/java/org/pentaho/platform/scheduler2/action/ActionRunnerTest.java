@@ -20,6 +20,8 @@
 
 package org.pentaho.platform.scheduler2.action;
 
+import static org.junit.Assert.assertFalse;
+import static org.mockito.Mockito.mock;
 import org.pentaho.platform.api.repository2.unified.ISourcesStreamEvents;
 import org.pentaho.platform.api.repository2.unified.IStreamListener;
 

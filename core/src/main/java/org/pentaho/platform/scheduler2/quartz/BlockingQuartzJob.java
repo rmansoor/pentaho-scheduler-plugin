@@ -23,6 +23,9 @@ package org.pentaho.platform.scheduler2.quartz;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.pentaho.platform.api.scheduler2.IBlockoutManager;
+import org.pentaho.platform.api.scheduler2.IScheduler;
+import org.pentaho.platform.engine.core.system.PentahoSystem;
+import java.util.Date;
 import org.pentaho.platform.engine.core.audit.AuditHelper;
 import org.pentaho.platform.engine.core.audit.MDCUtil;
 import org.pentaho.platform.engine.core.audit.MessageTypes;
@@ -57,6 +60,7 @@ public class BlockingQuartzJob implements Job {
     long end = start;
     try {
       if ( shouldFireNow( getBlockoutManager(), jobExecutionContext ) || isBlockoutAction( jobExecutionContext ) ) { // We should always let the blockouts fire //$NON-NLS-1$
+        recordExecution( jobExecutionContext );
         makeAuditRecord( 0, messageType, jobExecutionContext );
         createUnderlyingJob().execute( jobExecutionContext );
         end = System.currentTimeMillis();
@@ -80,6 +84,7 @@ public class BlockingQuartzJob implements Job {
       getLogger().warn(
           "Got Exception retrieving the Blockout Manager for job '" + jobExecutionContext.getJobDetail().getKey().getName()
               + "'. Executing the underlying job anyway", e );
+      recordExecution( jobExecutionContext );
       createUnderlyingJob().execute( jobExecutionContext );
       end = System.currentTimeMillis();
       messageType = jobRestarted ? MessageTypes.RECREATED_INSTANCE_END : MessageTypes.INSTANCE_END;
@@ -100,6 +105,19 @@ public class BlockingQuartzJob implements Job {
       getLogger().warn( "Could not check the blockout times for job '"
           + jobExecutionContext.getJobDetail().getKey().getName() + "'. Executing the job anyway", e );
       return true;
+    }
+  }
+
+  /** Records now as the job's last real execution time. A failure is logged and never stops the run. */
+  private void recordExecution( JobExecutionContext jobExecutionContext ) {
+    try {
+      Object scheduler = PentahoSystem.get( IScheduler.class, "IScheduler2", null );
+      if ( scheduler instanceof QuartzScheduler ) {
+        ( (QuartzScheduler) scheduler ).saveExecutionDate( jobExecutionContext.getJobDetail().getKey(), new Date() );
+      }
+    } catch ( Exception e ) {
+      getLogger().warn( "Could not record the last run time of job '" + jobExecutionContext.getJobDetail().getKey()
+          + "'", e );
     }
   }
 

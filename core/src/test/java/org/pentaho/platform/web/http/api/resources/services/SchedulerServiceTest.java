@@ -257,6 +257,35 @@ public class SchedulerServiceTest {
     assertEquals( "suzy", ownerOf( blank ) );
   }
 
+  /** A request for an action class (no input file) with a simple trigger and no job parameters. */
+  private static JobScheduleRequest getBasicRequest() {
+    JobScheduleRequest request = new JobScheduleRequest();
+    request.setActionClass( "org.pentaho.test.SomeAction" );
+    request.setJobName( "jobName" );
+    request.setSimpleJobTrigger( new SimpleJobTrigger() );
+    request.setJobParameters( new ArrayList<>() );
+    return request;
+  }
+
+  /** Runs the body with the collaborators of createJob stubbed, so that createJob can be called on a real request. */
+  private void runWithCreateJobMocks( ThrowingRunnable body ) throws Exception {
+    Job job = mock( Job.class );
+    Mockito.lenient().doReturn( true ).when( schedulerService.policy ).isAllowed( SchedulerAction.NAME );
+    Mockito.lenient().doReturn( Class.class ).when( schedulerService ).getAction( nullable( String.class ) );
+    Mockito.lenient().doReturn( job ).when( schedulerService.scheduler )
+      .createJob( nullable( String.class ), any( Class.class ), any( Map.class ), any( IJobTrigger.class ) );
+    try ( MockedStatic<SchedulerResourceUtil> util = Mockito.mockStatic( SchedulerResourceUtil.class ) ) {
+      util.when( () -> SchedulerResourceUtil.convertScheduleRequestToJobTrigger( any(), any( IScheduler.class ) ) )
+        .thenReturn( mock( IJobTrigger.class ) );
+      body.run();
+    }
+  }
+
+  @FunctionalInterface
+  private interface ThrowingRunnable {
+    void run() throws Exception;
+  }
+
   private static Object ownerOf( JobScheduleRequest request ) {
     return request.getJobParameters().stream()
       .filter( p -> IScheduler.RESERVEDMAPKEY_ACTIONUSER.equals( p.getName() ) )

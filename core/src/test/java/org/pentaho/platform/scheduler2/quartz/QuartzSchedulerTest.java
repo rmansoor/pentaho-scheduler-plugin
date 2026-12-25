@@ -21,6 +21,16 @@
 
 package org.pentaho.platform.scheduler2.quartz;
 
+import org.quartz.JobBuilder;
+import org.quartz.JobDataMap;
+import org.quartz.JobKey;
+import org.quartz.SchedulerFactory;
+import org.quartz.SimpleScheduleBuilder;
+import java.util.Arrays;
+import java.util.HashMap;
+import static org.junit.Assert.assertNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import org.quartz.JobDetail;
 import org.quartz.Scheduler;
 
