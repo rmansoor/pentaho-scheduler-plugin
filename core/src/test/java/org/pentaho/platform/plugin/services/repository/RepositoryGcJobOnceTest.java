@@ -70,10 +70,18 @@ public class RepositoryGcJobOnceTest {
     system.when( () -> PentahoSystem.get( eq( IScheduler.class ), eq( "IScheduler2" ), any() ) ).thenReturn( scheduler );
     system.when( () -> PentahoSystem.get( eq( IScheduler.class ), eq( "IScheduler2" ), isNull() ) ).thenReturn( scheduler );
     system.when( () -> PentahoSystem.get( eq( String.class ), anyString(), any() ) ).thenReturn( null );
+    // helix-10.1: on 10.1 the listener creates the job as the start-up session's user (the platform's system session)
+    org.pentaho.platform.engine.core.system.PentahoSessionHolder.setSession(
+      new org.pentaho.platform.engine.core.system.StandaloneSession( "system" ) );
+    org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(
+      org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated( "system", null,
+        java.util.List.of() ) );
   }
 
   @After
   public void tearDown() throws Exception {
+    org.pentaho.platform.engine.core.system.PentahoSessionHolder.removeSession();
+    org.springframework.security.core.context.SecurityContextHolder.clearContext();
     system.close();
     store.shutdown();
   }

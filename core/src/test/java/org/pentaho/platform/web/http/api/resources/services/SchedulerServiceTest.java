@@ -376,7 +376,7 @@ public class SchedulerServiceTest {
 
     //Test 2
     doReturn( "test" ).when( job ).getUserName();
-    doReturn( false ).when( schedulerService.policy ).isAllowed( nullable( String.class ) );
+    Mockito.lenient().doReturn( false ).when( schedulerService.policy ).isAllowed( nullable( String.class ) );
 
     IPentahoSession pentahoSession = mock( IPentahoSession.class );
     doReturn( "test" ).when( pentahoSession ).getName();
@@ -388,7 +388,8 @@ public class SchedulerServiceTest {
 
     verify( schedulerService.scheduler, times( 4 ) ).getJob( nullable( String.class ) );
     verify( schedulerService.scheduler, times( 2 ) ).triggerNow( nullable( String.class ) );
-    verify( schedulerService.policy, times( 2 ) ).isAllowed( nullable( String.class ) );
+    // helix-10.1 (CWBA-742): the owner is checked first, so the policy is asked only for the first run
+    verify( schedulerService.policy, times( 1 ) ).isAllowed( nullable( String.class ) );
   }
 
   @Test
@@ -755,8 +756,9 @@ public class SchedulerServiceTest {
     IPentahoSession mockPentahoSession = mock( IPentahoSession.class );
     doReturn( mockPentahoSession ).when( schedulerService ).getSession();
     doReturn( "admin" ).when( mockPentahoSession ).getName();
-    doReturn( true ).when( schedulerService ).canAdminister();
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    Mockito.lenient().doReturn( true ).when( schedulerService ).canAdminister();
+    doReturn( true ).when( schedulerService ).canAdminister( any() ); // helix-10.1: 10.1 asks with the session
+    Mockito.lenient().doReturn( true ).when( schedulerService ).isScheduleAllowed();
     IJob mine = mock( IJob.class );
     doReturn( "admin" ).when( mine ).getUserName();
     IJob theirs = mock( IJob.class );

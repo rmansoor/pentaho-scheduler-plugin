@@ -106,7 +106,7 @@ public class SchedulerService implements ISchedulerServicePlugin {
     // CWBA-404: a request that names no owner (an imported schedule, a script) is owned by the caller, as the
     // scheduler already does for the job itself; before, the output path check failed on the missing owner.
     if ( !hasActionUser( scheduleRequest ) ) {
-      scheduleRequest.getJobParameters().add(
+      addJobScheduleParam( scheduleRequest,
         getJobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, getSession().getName() ) );
     }
 
@@ -523,6 +523,12 @@ public class SchedulerService implements ISchedulerServicePlugin {
   }
 
   /** CWBA-404: whether the request names a non-blank owner. */
+  /** helix-10.1: sets a job parameter, replacing any parameter of the same name (for example a blank owner). */
+  protected void addJobScheduleParam( JobScheduleRequest scheduleRequest, JobScheduleParam param ) {
+    scheduleRequest.getJobParameters().removeIf( p -> param.getName().equals( p.getName() ) );
+    scheduleRequest.getJobParameters().add( param );
+  }
+
   static boolean hasActionUser( JobScheduleRequest scheduleRequest ) {
     return scheduleRequest.getJobParameters() != null && scheduleRequest.getJobParameters().stream()
       .anyMatch( p -> IScheduler.RESERVEDMAPKEY_ACTIONUSER.equals( p.getName() )
@@ -694,7 +700,7 @@ public class SchedulerService implements ISchedulerServicePlugin {
         if ( !scoped && canAdminister ) {
           return !IBlockoutManager.BLOCK_OUT_JOB_NAME.equals( job.getJobName() );
         }
-        return principalName.equals( ( (Job) job).getUserName() );
+        return principalName.equals( job.getUserName() );
       }
     } );
 

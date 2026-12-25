@@ -169,7 +169,9 @@ public class SchedulerResource implements ISchedulerResource {
     } catch ( SecurityException e ) {
       return buildStatusResponse( UNAUTHORIZED );
     } catch ( IllegalAccessException e ) {
-      return buildStatusResponse( FORBIDDEN );
+      return buildStatusResponse( FORBIDDEN );    } catch ( IllegalArgumentException e ) {
+      // CWBA-701: was an HTML error page
+      return jsonError( BAD_REQUEST, "INVALID_SCHEDULE", e.getMessage() );
     }
   }
 
@@ -261,9 +263,6 @@ public class SchedulerResource implements ISchedulerResource {
         .entity( new ObjectMapper().writeValueAsString( body ) ).build();
     } catch ( JsonProcessingException e ) {
       return Response.status( status ).type( MediaType.TEXT_PLAIN ).entity( code ).build();
-    } catch ( IllegalArgumentException e ) {
-      // CWBA-701: was an HTML error page
-      return jsonError( BAD_REQUEST, "INVALID_SCHEDULE", e.getMessage() );
     }
   }
 
@@ -1873,8 +1872,17 @@ public class SchedulerResource implements ISchedulerResource {
     return Response.status( status ).build();
   }
 
+  /** helix-10.1: a status with a JSON body; our tests and the console expect the body as JSON text. */
   protected Response buildStatusResponse( Status status, Object entity ) {
-    return Response.status( status ).entity( entity ).build();
+    Object body = entity;
+    if ( entity != null && !( entity instanceof String ) ) {
+      try {
+        body = new ObjectMapper().writeValueAsString( entity );
+      } catch ( JsonProcessingException e ) {
+        return Response.serverError().build();
+      }
+    }
+    return Response.status( status ).type( MediaType.APPLICATION_JSON ).entity( body ).build();
   }
 
   protected Response buildPlainTextStatusResponse( Status status ) {
