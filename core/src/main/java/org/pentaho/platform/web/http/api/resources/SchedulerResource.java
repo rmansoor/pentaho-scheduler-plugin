@@ -30,6 +30,7 @@ import org.pentaho.platform.api.scheduler2.LastSkipped;
 import org.pentaho.platform.engine.core.system.PentahoSessionHolder;
 import org.pentaho.platform.scheduler2.quartz.LastRunFailures;
 import org.pentaho.platform.scheduler2.quartz.QuartzScheduler;
+import org.pentaho.platform.scheduler2.quartz.RunJournal;
 import org.pentaho.platform.scheduler2.quartz.SharedStoreStatus;
 import org.pentaho.platform.security.policy.rolebased.actions.AdministerSecurityAction;
 import org.quartz.JobKey;
@@ -1838,6 +1839,11 @@ public class SchedulerResource implements ISchedulerResource {
     return scheduler instanceof QuartzScheduler ? ( (QuartzScheduler) scheduler ).getSharedStoreStatus() : null;
   }
 
+  protected RunJournal runJournal() {
+    IScheduler scheduler = schedulerService.getScheduler();
+    return scheduler instanceof QuartzScheduler ? ( (QuartzScheduler) scheduler ).getRunJournal() : null;
+  }
+
   protected boolean canAdministerSecurity() {
     IAuthorizationPolicy policy = PentahoSystem.get( IAuthorizationPolicy.class );
     return policy != null && policy.isAllowed( AdministerSecurityAction.NAME );
@@ -2017,7 +2023,9 @@ public class SchedulerResource implements ISchedulerResource {
     SharedStoreStatus status = sharedStoreStatus();
     try {
       JobKey key = new JobKey( job.getJobId(), job.getUserName() );
-      Map<String, Object> body = status == null ? Map.of( "events", List.of() ) : status.events( key, limit );
+      // CWBA-1012: a single server shows the runs it recorded, and says it records no skipped runs
+      Map<String, Object> body = status != null ? status.events( key, limit )
+        : SharedStoreStatus.runEvents( runJournal(), key, limit );
       return buildStatusResponse( Status.OK, withQueuedRuns( body, key ) );
     } catch ( Exception e ) {
       logger.error( "Couldn't read the skipped runs of " + jobId + ": " + e.getMessage(), e );
