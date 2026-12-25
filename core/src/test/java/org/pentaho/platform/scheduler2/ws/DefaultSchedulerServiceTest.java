@@ -175,4 +175,94 @@ class DefaultSchedulerServiceTest {
     when( job.getJobName() ).thenReturn( jobName );
     return job;
   }
+
+  // Pausing, resuming, changing or removing a schedule over SOAP: its owner or an administrator only.
+
+  private interface Call {
+    void run() throws Exception;
+  }
+
+  private static SchedulerException thrown( Call call ) throws Exception {
+    try {
+      call.run();
+    } catch ( SchedulerException e ) {
+      return e;
+    }
+    fail( "expected a SchedulerException" );
+    return null;
+  }
+
+  private IScheduler ownerCheckSetUp( String caller, boolean admin, String jobId, String owner ) throws Exception {
+    IPentahoSession session = mock( IPentahoSession.class );
+    doReturn( session ).when( defaultSchedulerService ).getPentahoSession();
+    when( session.getName() ).thenReturn( caller );
+    IAuthorizationPolicy policy = mock( IAuthorizationPolicy.class );
+    doReturn( policy ).when( defaultSchedulerService ).getAuthorizationPolicy();
+    when( policy.isAllowed( "org.pentaho.security.administerSecurity" ) ).thenReturn( admin );
+    when( policy.isAllowed( SchedulerExecuteAction.NAME ) ).thenReturn( true );
+    IScheduler scheduler = mock( IScheduler.class );
+    doReturn( scheduler ).when( defaultSchedulerService ).getScheduler2();
+    if ( owner != null ) {
+      Job job = new Job();
+      job.setJobId( jobId );
+      job.setUserName( owner );
+      doReturn( job ).when( scheduler ).getJob( jobId );
+    }
+    return scheduler;
+  }
+
+  @Test
+  public void ownerPausesResumesAndRemovesOwnSchedule() throws Exception {
+    IScheduler scheduler = ownerCheckSetUp( "suzy", false, "j1", "suzy" );
+    defaultSchedulerService.pauseJob( "j1" );
+    defaultSchedulerService.resumeJob( "j1" );
+    defaultSchedulerService.removeJob( "j1" );
+    verify( scheduler ).pauseJob( "j1" );
+    verify( scheduler ).resumeJob( "j1" );
+    verify( scheduler ).removeJob( "j1" );
+  }
+
+  @Test
+  public void administratorPausesResumesAndRemovesAnySchedule() throws Exception {
+    IScheduler scheduler = ownerCheckSetUp( "admin", true, "j1", "suzy" );
+    defaultSchedulerService.pauseJob( "j1" );
+    defaultSchedulerService.resumeJob( "j1" );
+    defaultSchedulerService.removeJob( "j1" );
+    verify( scheduler ).pauseJob( "j1" );
+    verify( scheduler ).resumeJob( "j1" );
+    verify( scheduler ).removeJob( "j1" );
+  }
+
+  @Test
+  public void otherUserCannotTouchSomeoneElsesSchedule() throws Exception {
+    // Execute schedules alone isn't enough, as for run now
+    IScheduler scheduler = ownerCheckSetUp( "pat", false, "j1", "suzy" );
+    SchedulerException paused = thrown( () -> defaultSchedulerService.pauseJob( "j1" ) );
+    thrown( () -> defaultSchedulerService.resumeJob( "j1" ) );
+    thrown( () -> defaultSchedulerService.removeJob( "j1" ) );
+    thrown(
+      () -> defaultSchedulerService.updateJobToUseSimpleTrigger( "j1", new HashMap<>(), new SimpleJobTrigger() ) );
+    thrown(
+      () -> defaultSchedulerService.updateJobSimpleTriggerWithJobName( "n", "j1", new HashMap<>(),
+        new SimpleJobTrigger() ) );
+    verify( scheduler, never() ).pauseJob( anyString() );
+    verify( scheduler, never() ).resumeJob( anyString() );
+    verify( scheduler, never() ).removeJob( anyString() );
+    verify( scheduler, never() ).updateJob( anyString(), any(), any() );
+    verify( scheduler, never() ).createJob( anyString(), anyString(), any(), any() );
+
+    // the same answer as for a schedule that doesn't exist
+    ownerCheckSetUp( "pat", false, "missing", null );
+    SchedulerException missing =
+      thrown( () -> defaultSchedulerService.pauseJob( "missing" ) );
+    assertEquals( paused.getMessage().replace( "j1", "" ), missing.getMessage().replace( "missing", "" ) );
+  }
+
+  @Test
+  public void ownerChangesOwnSchedule() throws Exception {
+    IScheduler scheduler = ownerCheckSetUp( "suzy", false, "j1", "suzy" );
+    SimpleJobTrigger trigger = new SimpleJobTrigger();
+    defaultSchedulerService.updateJobToUseSimpleTrigger( "j1", new HashMap<>(), trigger );
+    verify( scheduler ).updateJob( eq( "j1" ), any(), eq( trigger ) );
+  }
 }
