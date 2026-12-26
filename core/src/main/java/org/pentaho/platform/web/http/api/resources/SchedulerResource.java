@@ -1882,6 +1882,29 @@ public class SchedulerResource implements ISchedulerResource {
     return PentahoSessionHolder.getSession() == null ? null : PentahoSessionHolder.getSession().getName();
   }
 
+  /** CWBA-1023: a copy of a history with every run's reason and code taken out. */
+  @SuppressWarnings( "unchecked" )
+  static Map<String, Object> withoutReasons( Map<String, Object> body ) {
+    Object events = body == null ? null : body.get( "events" );
+    if ( !( events instanceof List ) ) {
+      return body;
+    }
+    List<Object> kept = new ArrayList<>();
+    for ( Object e : (List<Object>) events ) {
+      if ( e instanceof Map ) {
+        Map<String, Object> copy = new LinkedHashMap<>( (Map<String, Object>) e );
+        copy.remove( "reason" );
+        copy.remove( "reasonCode" );
+        kept.add( copy );
+      } else {
+        kept.add( e );
+      }
+    }
+    Map<String, Object> out = new LinkedHashMap<>( body );
+    out.put( "events", kept );
+    return out;
+  }
+
   /** Whether the caller may read why a run of this owner's schedule failed: the owner, and administrators. */
   protected boolean mayReadReason( String owner, String caller, boolean admin ) {
     return admin || ( caller != null && caller.equals( owner ) );
@@ -1906,7 +1929,10 @@ public class SchedulerResource implements ISchedulerResource {
       for ( Job job : jobs ) {
         LastRunFailures.Failure f = all.get( new JobKey( job.getJobId(), job.getUserName() ) );
         if ( f != null ) {
-          job.setLastFailure( new LastFailure( f.at, mayReadReason( job.getUserName(), caller, admin ) ? f.reason : null ) );
+          boolean mayRead = mayReadReason( job.getUserName(), caller, admin );
+          LastFailure last = new LastFailure( f.at, mayRead ? f.reason : null );
+          last.setReasonCode( mayRead ? f.code : null ); // CWBA-1023: even a code says something about someone's access
+          job.setLastFailure( last );
         }
       }
     } catch ( Exception e ) {
@@ -1943,6 +1969,7 @@ public class SchedulerResource implements ISchedulerResource {
         row.put( "inputFile", f.inputFile );
         row.put( "at", f.at );
         row.put( "reason", f.reason );
+        row.put( "reasonCode", f.code ); // CWBA-1023; only the owner and administrators reach this row
         out.add( row );
       }
       return buildStatusResponse( Status.OK, Map.of( "failures", out ) );
@@ -2026,6 +2053,9 @@ public class SchedulerResource implements ISchedulerResource {
       // CWBA-1012: a single server shows the runs it recorded, and says it records no skipped runs
       Map<String, Object> body = status != null ? status.events( key, limit )
         : SharedStoreStatus.runEvents( runJournal(), key, limit );
+      if ( !mayReadReason( job.getUserName(), callerName(), canAdministerSecurity() ) ) {
+        body = withoutReasons( body ); // CWBA-1023: others see that a run failed, never why
+      }
       return buildStatusResponse( Status.OK, withQueuedRuns( body, key ) );
     } catch ( Exception e ) {
       logger.error( "Couldn't read the skipped runs of " + jobId + ": " + e.getMessage(), e );

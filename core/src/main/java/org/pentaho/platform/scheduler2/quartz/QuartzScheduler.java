@@ -1333,6 +1333,7 @@ public class QuartzScheduler implements IScheduler {
       JobKey key = new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() );
       scheduler.deleteJob( key );
       forgetLastFailure( key );
+      forgetRuns( key );
       RunQueue queue = RunQueue.active();
       if ( queue != null ) {
         queue.dropQueued( key ); // CWBA-612: its runs waiting in the queue go with it
@@ -1612,6 +1613,19 @@ public class QuartzScheduler implements IScheduler {
       failures.forget( key );
     } catch ( java.sql.SQLException | RuntimeException e ) {
       logger.warn( "Couldn't remove the last failed run of " + key + ": " + e.getMessage() );
+    }
+  }
+
+  /** CWBA-1023: a deleted schedule's runs and their reasons go with it, from the shared store's journal. */
+  private void forgetRuns( JobKey key ) {
+    RunJournal journal = runJournal;
+    if ( journal == null ) {
+      return;
+    }
+    try {
+      journal.forget( key );
+    } catch ( java.sql.SQLException | RuntimeException e ) {
+      logger.warn( "Couldn't remove the runs of " + key + ": " + e.getMessage() );
     }
   }
 

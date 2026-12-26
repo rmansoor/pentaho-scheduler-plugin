@@ -31,6 +31,19 @@ jobs:
     if: github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # CWBA-1023: RunReasonsTest also runs on a real PostgreSQL (a throwaway database for this job only)
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: helix
+          POSTGRES_PASSWORD: helix-ci
+          POSTGRES_DB: scheduler_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U helix -d scheduler_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - name: Check that the packages token is set
         env:
@@ -106,6 +119,9 @@ jobs:
       - name: Build and unit tests
         env:
           PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
+          HELIX_TEST_PG_URL: jdbc:postgresql://localhost:5432/scheduler_test
+          HELIX_TEST_PG_USER: helix
+          HELIX_TEST_PG_PASSWORD: helix-ci
         run: .github/ci-mvn.sh -B -ntp -pl core -am verify
 
       - name: Collect the jar and its POM

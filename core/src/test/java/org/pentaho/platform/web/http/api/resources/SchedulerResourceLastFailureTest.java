@@ -79,9 +79,11 @@ public class SchedulerResourceLastFailureTest {
     resource.withLastFailure( List.of( suzys, bobs ) );
     assertEquals( 42L, suzys.getLastFailure().getAt() );
     assertEquals( "Suzy's reason.", suzys.getLastFailure().getReason() );
+    assertEquals( "ACTION", suzys.getLastFailure().getReasonCode() ); // CWBA-1023
     // someone allowed to see every schedule, but not an administrator
     assertEquals( 43L, bobs.getLastFailure().getAt() );
     assertNull( bobs.getLastFailure().getReason() );
+    assertNull( "not even a code: it says something about someone else's access", bobs.getLastFailure().getReasonCode() );
   }
 
   @Test

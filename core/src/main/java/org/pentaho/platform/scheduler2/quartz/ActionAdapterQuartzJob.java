@@ -74,6 +74,15 @@ public class ActionAdapterQuartzJob implements Job {
       invokeAction( actionClassName, actionId, actionUser, context, jobDataMap.getWrappedMap() );
 
     } catch ( Throwable t ) {
+      // CWBA-1023: why, as a code, for every failed run; from checks and the exception's type, never its message
+      try {
+        Object reason = context.get( LastRunFailures.REASON );
+        Object input = jobDataMap.get( ActionUtil.QUARTZ_STREAMPROVIDER_INPUT_FILE );
+        context.put( RunFailureCodes.KEY, RunFailureCodes.of( reason instanceof String ? (String) reason : null, t,
+          input == null ? null : String.valueOf( input ), actionUser, RunFailureCodes.REPOSITORY ) );
+      } catch ( RuntimeException | LinkageError e ) {
+        context.put( RunFailureCodes.KEY, RunFailureCodes.OTHER );
+      }
       // We should not distinguish between checked and unchecked exceptions here. All job execution failures
       // should result in a rethrow of a quartz exception
       throw new LoggingJobExecutionException( Messages.getInstance().getErrorString(
