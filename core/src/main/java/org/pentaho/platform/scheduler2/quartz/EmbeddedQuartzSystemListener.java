@@ -226,6 +226,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
           logger.debug( "System has properly initialized. Starting the scheduler now" );
         }
         watchFailedRuns( scheduler );
+        watchEngines( scheduler );
         startRunQueue( scheduler );
         if ( clockCheck == null ) {
           if ( !RunSchedulesSwitch.runsSchedules( quartzPropsUsed, System.getProperties() ) ) {
@@ -504,6 +505,27 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
       scheduler.setRunJournal( runJournal );
     } catch ( org.quartz.SchedulerException | RuntimeException e ) {
       logger.warn( "Schedule runs won't be shown in their History: " + e.getMessage() );
+    }
+  }
+
+  /**
+   * CWBA-1032: schedules of a missing engine plugin are paused, not failing, and resume when it is back. Checked now,
+   * when every plugin has loaded and before the scheduler starts, again whenever the plugins are loaded again, and
+   * before each run.
+   */
+  private void watchEngines( QuartzScheduler scheduler ) {
+    try {
+      EnginePause engines = EnginePause.onThisServer();
+      org.quartz.Scheduler quartz = scheduler.getQuartzScheduler();
+      quartz.getListenerManager().addTriggerListener( engines );
+      engines.reconcile( quartz );
+      org.pentaho.platform.api.engine.IPluginManager plugins =
+        PentahoSystem.get( org.pentaho.platform.api.engine.IPluginManager.class );
+      if ( plugins != null ) {
+        plugins.addPluginManagerListener( () -> engines.reconcile( quartz ) );
+      }
+    } catch ( org.quartz.SchedulerException | RuntimeException e ) {
+      logger.warn( "Schedules of missing engine plugins won't be paused: " + e.getMessage() );
     }
   }
 
