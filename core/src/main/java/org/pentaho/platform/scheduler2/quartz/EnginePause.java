@@ -80,8 +80,18 @@ public class EnginePause extends TriggerListenerSupport {
     return NAME;
   }
 
-  /** The engine the schedule's file needs, or null. */
+  /**
+   * An engine a schedule needs whatever its file (CWBA-1034): data-access sets it to {@code pipelines} on the refresh
+   * schedule of a dataset read from a transformation.
+   */
+  public static final String NEEDS_ENGINE = "helix.needsEngine";
+
+  /** The engine the schedule needs (named, or by its file), or null. */
   static Engine engineOf( JobDataMap data ) {
+    Object named = data.get( NEEDS_ENGINE );
+    if ( named != null && Engines.byId( String.valueOf( named ) ) != null ) {
+      return Engines.byId( String.valueOf( named ) );
+    }
     Object input = data.get( ActionUtil.QUARTZ_STREAMPROVIDER_INPUT_FILE );
     if ( input == null ) {
       // older schedules: "input file = /a/b.prpt:outputFile = /home/x/b.*"

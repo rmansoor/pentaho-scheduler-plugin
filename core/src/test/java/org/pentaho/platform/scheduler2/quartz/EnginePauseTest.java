@@ -179,6 +179,24 @@ public class EnginePauseTest {
     assertNull( EnginePause.engineOf( new JobDataMap() ) );
   }
 
+  /** CWBA-1034: a dataset refresh names the engine it needs; it has no file of that engine. */
+  @Test
+  public void aScheduleCanNameTheEngineItNeeds() throws Exception {
+    JobDataMap data = new JobDataMap();
+    data.put( EnginePause.NEEDS_ENGINE, "pipelines" );
+    assertEquals( Engine.PIPELINES, EnginePause.engineOf( data ) );
+    data.put( EnginePause.NEEDS_ENGINE, "olap" );
+    assertNull( "an unknown name is ignored", EnginePause.engineOf( data ) );
+
+    JobDetail job = JobBuilder.newJob( NoOp.class ).withIdentity( "Refresh Orders", "suzy" )
+      .usingJobData( EnginePause.NEEDS_ENGINE, "pipelines" ).usingJobData( "datasetId", "orders" ).storeDurably().build();
+    quartz.scheduleJob( job, TriggerBuilder.newTrigger().withIdentity( "Refresh Orders", "suzy" ).forJob( job )
+      .startAt( new Date( T0 ) ).withSchedule( SimpleScheduleBuilder.repeatHourlyForever() ).build() );
+    installed.remove( Engine.PIPELINES );
+    assertEquals( 1, engines.reconcile( quartz ).paused );
+    assertEquals( "pipelines", data( job.getKey() ).getString( EnginePause.PAUSED_FOR ) );
+  }
+
   @Test
   public void missedRunsOfACronSchedule() throws Exception {
     Trigger daily = TriggerBuilder.newTrigger().withIdentity( "d" ).startAt( new Date( T0 - 10 * 24 * HOUR ) )
