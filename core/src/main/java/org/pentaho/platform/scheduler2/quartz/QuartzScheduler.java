@@ -1618,12 +1618,23 @@ public class QuartzScheduler implements IScheduler {
   /** CWBA-608: with a shared schedule store, what the console shows about it; {@code null} otherwise. */
   private volatile SharedStoreStatus sharedStoreStatus;
 
+  private volatile RunJournal runJournal;
+
   public SharedStoreStatus getSharedStoreStatus() {
     return sharedStoreStatus;
   }
 
   public void setSharedStoreStatus( SharedStoreStatus sharedStoreStatus ) {
     this.sharedStoreStatus = sharedStoreStatus;
+  }
+
+  /** CWBA-1012: the runs of each schedule, on one server or several; null without a database store. */
+  public RunJournal getRunJournal() {
+    return runJournal;
+  }
+
+  public void setRunJournal( RunJournal runJournal ) {
+    this.runJournal = runJournal;
   }
 
   public ClusterPause getClusterPause() {

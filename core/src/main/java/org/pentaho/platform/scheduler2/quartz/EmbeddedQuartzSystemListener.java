@@ -233,6 +233,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
             getLogger().warn( RunSchedulesSwitch.PROPERTY + "=false is ignored: this server's schedule store isn't "
               + "shared, so it runs its own schedules" );
           }
+          journalRuns( scheduler );
           startScheduler( scheduler );
         } else {
           // shared store: the clock (CWBA-690) and plugin version (CWBA-601) checks may hold the scheduler; the
@@ -250,6 +251,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
               quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim(),
               instanceIdOf( scheduler ), () -> System.currentTimeMillis() + SharedClockJobStore.offsetMs() );
             scheduler.getQuartzScheduler().getListenerManager().addJobListener( runJournal );
+            scheduler.setRunJournal( runJournal );
             noOverlap.setRunJournal( runJournal );
             if ( runQueue != null ) {
               RunJournal journal = runJournal;
@@ -482,6 +484,26 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
       return scheduler.getQuartzScheduler().getSchedulerInstanceId();
     } catch ( org.quartz.SchedulerException e ) {
       throw new IllegalStateException( e );
+    }
+  }
+
+  /**
+   * CWBA-1012: on a single server with a database store, each schedule's runs are kept too, for its History. The
+   * scheduler cluster (shared store) sets up its own journal, which also handles runs cut off on other servers.
+   */
+  private void journalRuns( QuartzScheduler scheduler ) {
+    if ( quartzDs == null || quartzPropsUsed == null ) {
+      return;
+    }
+    try {
+      runJournal = new RunJournal( quartzDs::getConnection,
+        quartzPropsUsed.getProperty( SharedStoreChecks.TABLE_PREFIX, "QRTZ_" ).trim(),
+        quartzPropsUsed.getProperty( SharedStoreChecks.INSTANCE_NAME, "QuartzScheduler" ).trim(),
+        instanceIdOf( scheduler ), System::currentTimeMillis );
+      scheduler.getQuartzScheduler().getListenerManager().addJobListener( runJournal );
+      scheduler.setRunJournal( runJournal );
+    } catch ( org.quartz.SchedulerException | RuntimeException e ) {
+      logger.warn( "Schedule runs won't be shown in their History: " + e.getMessage() );
     }
   }
 
