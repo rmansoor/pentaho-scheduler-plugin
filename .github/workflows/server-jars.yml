@@ -94,7 +94,8 @@ jobs:
                   <repository>
                     <id>github-packages</id>
                     <url>https://maven.pkg.github.com/rmansoor/pentaho-platform</url>
-                    <snapshots><enabled>true</enabled></snapshots>
+                    <!-- a platform snapshot published since the cached ~/.m2 was saved is fetched, not a day later -->
+                    <snapshots><enabled>true</enabled><updatePolicy>always</updatePolicy></snapshots>
                   </repository>
                   <repository>
                     <id>ci-repository</id>
