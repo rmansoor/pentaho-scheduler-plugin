@@ -138,6 +138,11 @@ public class SharedStoreStatus {
       e.put( "kind", RAN );
       e.put( "server", r.server );
       e.put( "detail", r.state );
+      if ( RunJournal.FAILED.equals( r.state ) ) {
+        // CWBA-1023: why; the REST resource takes both away for anyone but the owner and administrators
+        e.put( "reason", r.reason );
+        e.put( "reasonCode", r.reason != null ? RunFailureCodes.ACTION : RunFailureCodes.known( r.reasonCode ) );
+      }
     }
     return e;
   }
