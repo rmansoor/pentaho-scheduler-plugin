@@ -250,12 +250,13 @@ public class SchedulerServiceTest {
     assertEquals( "suzy", ownerOf( scheduleRequest ) );
   }
 
-  /** CWBA-404: a blank owner counts as none; a named owner is kept (who may name one is checked elsewhere). */
+  /** CWBA-404: a blank owner counts as none; a named owner is kept (naming somebody else takes an administrator). */
   @Test
   public void testCreateJobKeepsANamedOwnerAndReplacesABlankOne() throws Exception {
     IPentahoSession session = mock( IPentahoSession.class );
     doReturn( "suzy" ).when( session ).getName();
     doReturn( session ).when( schedulerService ).getSession();
+    doReturn( true ).when( schedulerService ).canAdminister();
 
     JobScheduleRequest named = getBasicRequest();
     named.getJobParameters().add( new JobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, "pat" ) );
@@ -469,7 +470,7 @@ public class SchedulerServiceTest {
     doReturn( "username2" ).when( mockSession ).getName();
     doReturn( false ).when( schedulerService ).canAdminister();
 
-    assertEquals( job, schedulerService.triggerNow( "id" ) );
+    assertNull( schedulerService.triggerNow( "id" ) );
     verify( schedulerService.scheduler, times( 1 ) ).getJob( nullable( String.class ) );
     verify( schedulerService.scheduler, times( 0 ) ).triggerNow( nullable( String.class ) );
   }
@@ -714,7 +715,7 @@ public class SchedulerServiceTest {
   public void testPauseJob() throws SchedulerException {
     Job job = mock( Job.class );
     doReturn( job ).when( schedulerService ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( true ).when( schedulerService ).canAdminister();
     doNothing().when( schedulerService.scheduler ).pauseJob( nullable( String.class ) );
     JobState state = schedulerService.pauseJob( "job-id" );
     assertNull( state );
@@ -724,7 +725,7 @@ public class SchedulerServiceTest {
   public void testPauseJobException() throws SchedulerException {
     Job job = mock( Job.class );
     doReturn( job ).when( schedulerService ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( true ).when( schedulerService ).canAdminister();
     doThrow( new SchedulerException( "pause-exception" ) ).when( schedulerService.scheduler )
       .pauseJob( nullable( String.class ) );
 
@@ -737,21 +738,18 @@ public class SchedulerServiceTest {
 
   @Test
   public void testPauseJobExecuteSchedulePermission() throws Exception {
-    JobRequest jobRequest = mock( JobRequest.class );
     Job job = mock( Job.class );
 
+    // Execute Schedules covers one's own schedules only
     doReturn( job ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
-    doReturn( true ).when( schedulerService ).isExecuteScheduleAllowed();
-    doNothing().when( schedulerService.scheduler ).pauseJob( nullable( String.class ) );
+    doReturn( "somebody" ).when( job ).getUserName();
+    Mockito.lenient().doReturn( true ).when( schedulerService ).isExecuteScheduleAllowed();
 
-    JobState state = schedulerService.pauseJob( jobRequest.getJobId() );
+    JobState state = schedulerService.pauseJob( "job-id" );
     assertNull( state );
 
-    verify( schedulerService.scheduler, times( 2 ) ).getJob( nullable( String.class ) );
-    verify( schedulerService.scheduler, times( 1 ) ).pauseJob( nullable( String.class ) );
-    verify( schedulerService, times( 1 ) ).isScheduleAllowed();
-    verify( schedulerService, times( 1 ) ).isExecuteScheduleAllowed();
+    verify( schedulerService.scheduler, times( 1 ) ).getJob( nullable( String.class ) );
+    verify( schedulerService.scheduler, times( 0 ) ).pauseJob( nullable( String.class ) );
   }
 
   @Test
@@ -762,20 +760,18 @@ public class SchedulerServiceTest {
     final String username = "username";
 
     doReturn( job ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
-    doReturn( false ).when( schedulerService ).isExecuteScheduleAllowed();
+    Mockito.lenient().doReturn( false ).when( schedulerService ).isScheduleAllowed();
+    Mockito.lenient().doReturn( false ).when( schedulerService ).isExecuteScheduleAllowed();
     doNothing().when( schedulerService.scheduler ).pauseJob( nullable( String.class ) );
     doReturn( mockSession ).when( schedulerService ).getSession();
     doReturn( username ).when( job ).getUserName();
     doReturn( username ).when( mockSession ).getName();
 
-    JobState state = schedulerService.pauseJob( jobRequest.getJobId() );
+    JobState state = schedulerService.pauseJob( "job-id" );
     assertNull( state );
 
     verify( schedulerService.scheduler, times( 2 ) ).getJob( nullable( String.class ) );
     verify( schedulerService.scheduler, times( 1 ) ).pauseJob( nullable( String.class ) );
-    verify( schedulerService, times( 1 ) ).isScheduleAllowed();
-    verify( schedulerService, times( 1 ) ).isExecuteScheduleAllowed();
   }
 
   @Test
@@ -787,26 +783,24 @@ public class SchedulerServiceTest {
     final String username2 = "username2";
 
     doReturn( job ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
-    doReturn( false ).when( schedulerService ).isExecuteScheduleAllowed();
+    Mockito.lenient().doReturn( false ).when( schedulerService ).isScheduleAllowed();
+    Mockito.lenient().doReturn( false ).when( schedulerService ).isExecuteScheduleAllowed();
     doReturn( mockSession ).when( schedulerService ).getSession();
     doReturn( username1 ).when( job ).getUserName();
     doReturn( username2 ).when( mockSession ).getName();
 
-    JobState state = schedulerService.pauseJob( jobRequest.getJobId() );
+    JobState state = schedulerService.pauseJob( "job-id" );
     assertNull( state );
 
     verify( schedulerService.scheduler, times( 1 ) ).getJob( nullable( String.class ) );
     verify( schedulerService.scheduler, times( 0 ) ).pauseJob( nullable( String.class ) );
-    verify( schedulerService, times( 1 ) ).isScheduleAllowed();
-    verify( schedulerService, times( 1 ) ).isExecuteScheduleAllowed();
   }
 
   @Test
   public void testResumeJob() throws SchedulerException {
     Job job = mock( Job.class );
     doReturn( job ).when( schedulerService ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( true ).when( schedulerService ).canAdminister();
     doNothing().when( schedulerService.scheduler ).resumeJob( nullable( String.class ) );
     JobState state = schedulerService.resumeJob( "job-id" );
     assertNull( state );
@@ -816,7 +810,7 @@ public class SchedulerServiceTest {
   public void testResumeJobException() throws SchedulerException {
     Job job = mock( Job.class );
     doReturn( job ).when( schedulerService ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( true ).when( schedulerService ).canAdminister();
     doThrow( new SchedulerException( "resume-exception" ) ).when( schedulerService.scheduler )
       .resumeJob( nullable( String.class ) );
 
@@ -829,21 +823,18 @@ public class SchedulerServiceTest {
 
   @Test
   public void testResumeJobExecuteSchedulePermission() throws Exception {
-    JobRequest jobRequest = mock( JobRequest.class );
     Job job = mock( Job.class );
 
+    // Execute Schedules covers one's own schedules only
     doReturn( job ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
-    doReturn( true ).when( schedulerService ).isExecuteScheduleAllowed();
-    doNothing().when( schedulerService.scheduler ).resumeJob( nullable( String.class ) );
+    doReturn( "somebody" ).when( job ).getUserName();
+    Mockito.lenient().doReturn( true ).when( schedulerService ).isExecuteScheduleAllowed();
 
-    JobState state = schedulerService.resumeJob( jobRequest.getJobId() );
+    JobState state = schedulerService.resumeJob( "job-id" );
     assertNull( state );
 
-    verify( schedulerService.scheduler, times( 2 ) ).getJob( nullable( String.class ) );
-    verify( schedulerService.scheduler, times( 1 ) ).resumeJob( nullable( String.class ) );
-    verify( schedulerService, times( 1 ) ).isScheduleAllowed();
-    verify( schedulerService, times( 1 ) ).isExecuteScheduleAllowed();
+    verify( schedulerService.scheduler, times( 1 ) ).getJob( nullable( String.class ) );
+    verify( schedulerService.scheduler, times( 0 ) ).resumeJob( nullable( String.class ) );
   }
 
   @Test
@@ -854,20 +845,18 @@ public class SchedulerServiceTest {
     final String username = "username";
 
     doReturn( job ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
-    doReturn( false ).when( schedulerService ).isExecuteScheduleAllowed();
+    Mockito.lenient().doReturn( false ).when( schedulerService ).isScheduleAllowed();
+    Mockito.lenient().doReturn( false ).when( schedulerService ).isExecuteScheduleAllowed();
     doNothing().when( schedulerService.scheduler ).resumeJob( nullable( String.class ) );
     doReturn( mockSession ).when( schedulerService ).getSession();
     doReturn( username ).when( job ).getUserName();
     doReturn( username ).when( mockSession ).getName();
 
-    JobState state = schedulerService.resumeJob( jobRequest.getJobId() );
+    JobState state = schedulerService.resumeJob( "job-id" );
     assertNull( state );
 
     verify( schedulerService.scheduler, times( 2 ) ).getJob( nullable( String.class ) );
     verify( schedulerService.scheduler, times( 1 ) ).resumeJob( nullable( String.class ) );
-    verify( schedulerService, times( 1 ) ).isScheduleAllowed();
-    verify( schedulerService, times( 1 ) ).isExecuteScheduleAllowed();
   }
 
   @Test
@@ -879,26 +868,24 @@ public class SchedulerServiceTest {
     final String username2 = "username2";
 
     doReturn( job ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
-    doReturn( false ).when( schedulerService ).isExecuteScheduleAllowed();
+    Mockito.lenient().doReturn( false ).when( schedulerService ).isScheduleAllowed();
+    Mockito.lenient().doReturn( false ).when( schedulerService ).isExecuteScheduleAllowed();
     doReturn( mockSession ).when( schedulerService ).getSession();
     doReturn( username1 ).when( job ).getUserName();
     doReturn( username2 ).when( mockSession ).getName();
 
-    JobState state = schedulerService.resumeJob( jobRequest.getJobId() );
+    JobState state = schedulerService.resumeJob( "job-id" );
     assertNull( state );
 
     verify( schedulerService.scheduler, times( 1 ) ).getJob( nullable( String.class ) );
     verify( schedulerService.scheduler, times( 0 ) ).resumeJob( nullable( String.class ) );
-    verify( schedulerService, times( 1 ) ).isScheduleAllowed();
-    verify( schedulerService, times( 1 ) ).isExecuteScheduleAllowed();
   }
 
   @Test
   public void testRemoveJob() throws SchedulerException {
     Job job = mock( Job.class );
     doReturn( job ).when( schedulerService ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( true ).when( schedulerService ).canAdminister();
     doNothing().when( schedulerService.scheduler ).removeJob( nullable( String.class ) );
     boolean result = schedulerService.removeJob( "job-id" );
     assertTrue( result );
@@ -908,7 +895,7 @@ public class SchedulerServiceTest {
   public void testRemoveJobException() throws SchedulerException {
     Job job = mock( Job.class );
     doReturn( job ).when( schedulerService ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( true ).when( schedulerService ).canAdminister();
     doThrow( new SchedulerException( "remove-exception" ) ).when( schedulerService.scheduler )
       .removeJob( nullable( String.class ) );
 
@@ -1007,7 +994,7 @@ public class SchedulerServiceTest {
     verify( mockPentahoSession, times( 1 ) ).getName();
     verify( schedulerService, times( 1 ) ).canAdminister();
     verify( schedulerService, times( 1 ) ).isScheduleAllowed();
-    verify( schedulerService, times( 2 ) ).isExecuteScheduleAllowed();
+    verify( schedulerService, times( 1 ) ).isExecuteScheduleAllowed();
     verify( schedulerService.scheduler, times( 1 ) ).getJobs( any( IJobFilter.class ) );
   }
 
@@ -1086,21 +1073,21 @@ public class SchedulerServiceTest {
     doReturn( username ).when( mockSession ).getName();
 
     // Test 1
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    Mockito.lenient().doReturn( true ).when( schedulerService ).isScheduleAllowed();
     JobState testState = schedulerService.getJobState( mockJobRequest );
     assertEquals( JobState.BLOCKED, testState );
 
     // Test 2
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
+    Mockito.lenient().doReturn( false ).when( schedulerService ).isScheduleAllowed();
     testState = schedulerService.getJobState( mockJobRequest );
     assertEquals( JobState.BLOCKED, testState );
 
     verify( mockJobRequest, times( 2 ) ).getJobId();
-    verify( schedulerService, times( 1 ) ).getSession();
+    verify( schedulerService, times( 2 ) ).getSession();
     verify( schedulerService, times( 2 ) ).getJob( jobId );
     verify( mockJob, times( 2 ) ).getState();
-    verify( mockJob, times( 1 ) ).getUserName();
-    verify( mockSession, times( 1 ) ).getName();
+    verify( mockJob, times( 2 ) ).getUserName();
+    verify( mockSession, times( 2 ) ).getName();
   }
 
   @Test
@@ -1122,7 +1109,7 @@ public class SchedulerServiceTest {
     String sessionName = "notUsername";
     doReturn( sessionName ).when( mockSession ).getName();
 
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
+    Mockito.lenient().doReturn( false ).when( schedulerService ).isScheduleAllowed();
 
     try {
       schedulerService.getJobState( mockJobRequest );
