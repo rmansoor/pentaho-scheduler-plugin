@@ -79,11 +79,17 @@ jobs:
                 <username>${env.GITHUB_ACTOR}</username>
                 <password>${env.PACKAGES_READ_TOKEN}</password>
               </server>
+              <!-- crosswalk-license, Helix's license reader that the platform's extensions need (CWBA-574) -->
+              <server>
+                <id>crosswalk-packages</id>
+                <username>${env.GITHUB_ACTOR}</username>
+                <password>${env.PACKAGES_READ_TOKEN}</password>
+              </server>
             </servers>
             <mirrors>
               <mirror>
                 <id>github-packages</id>
-                <mirrorOf>*,!central,!ci-repository,!github-packages</mirrorOf>
+                <mirrorOf>*,!central,!ci-repository,!github-packages,!crosswalk-packages</mirrorOf>
                 <url>https://maven.pkg.github.com/rmansoor/pentaho-platform</url>
               </mirror>
             </mirrors>
@@ -96,6 +102,10 @@ jobs:
                     <url>https://maven.pkg.github.com/rmansoor/pentaho-platform</url>
                     <!-- a platform snapshot published since the cached ~/.m2 was saved is fetched, not a day later -->
                     <snapshots><enabled>true</enabled><updatePolicy>always</updatePolicy></snapshots>
+                  </repository>
+                  <repository>
+                    <id>crosswalk-packages</id>
+                    <url>https://maven.pkg.github.com/crosswalk-data/crosswalk-license-reader</url>
                   </repository>
                   <repository>
                     <id>ci-repository</id>
