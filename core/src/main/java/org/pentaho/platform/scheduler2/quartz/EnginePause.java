@@ -74,6 +74,10 @@ public class EnginePause extends TriggerListenerSupport {
   public static final String AUDIT_RESUMED = "schedule-resumed";
   /** CWBA-1130: the audit event of a schedule paused because its owner lacks a permission. */
   public static final String AUDIT_PAUSED = "schedule-paused";
+  /** CWBA-1130: the audit event of a run that didn't happen because the owner's permission couldn't be checked. */
+  public static final String AUDIT_SKIPPED = "schedule-skipped";
+  /** The reason a run is skipped for. */
+  static final String CANNOT_CHECK = "permission could not be checked";
   /** At most this many missed due times are counted for one schedule. */
   static final int MAX_COUNTED = 100_000;
 
@@ -88,7 +92,8 @@ public class EnginePause extends TriggerListenerSupport {
   }
 
   /**
-   * @param permissions the permission an owner (first) lacks to run a file (second), or empty (CWBA-1130)
+   * @param permissions the permission an owner (first) lacks to run a file (second), or empty; throws when it can't be
+   *                    checked now (CWBA-1130)
    */
   public EnginePause( Predicate<Engine> installed, LongSupplier clock,
                       BiFunction<String, String, Optional<IPluginAccess.Missing>> permissions ) {
@@ -100,8 +105,14 @@ public class EnginePause extends TriggerListenerSupport {
   /** On this server: the plugin manager says which engines are installed, and the server's plugin access the rest. */
   public static EnginePause onThisServer() {
     return new EnginePause( Engines::installed, System::currentTimeMillis, ( owner, file ) -> {
+      if ( owner == null || file == null ) {
+        return Optional.empty();
+      }
       IPluginAccess access = org.pentaho.platform.engine.core.system.PentahoSystem.get( IPluginAccess.class );
-      return access == null || owner == null || file == null ? Optional.empty() : access.missingToRun( owner, file );
+      if ( access == null ) {
+        throw new IPluginAccess.CannotCheck( "the server's plugin access isn't available" );
+      }
+      return access.missingToRunOrFail( owner, file );
     } );
   }
 
@@ -164,6 +175,31 @@ public class EnginePause extends TriggerListenerSupport {
       }
     }
     return missing.orElse( null );
+  }
+
+  /**
+   * Before a run: the permission the owner lacks to run the schedule's file, or null. Throws when it can't be checked:
+   * a scheduled run passes through no web filter, so this is its only gate and a guess must not let it through.
+   */
+  private IPluginAccess.Missing permissionMissingNow( JobDataMap data ) {
+    String input = inputOf( data );
+    Object owner = data.get( ActionUtil.QUARTZ_ACTIONUSER );
+    if ( input == null || owner == null ) {
+      return null;
+    }
+    return permissions.apply( String.valueOf( owner ), input ).orElse( null );
+  }
+
+  /** A run that doesn't happen because the owner's permission couldn't be checked; the schedule stays as it is. */
+  private void skipped( JobDetail job, RuntimeException why ) {
+    JobDataMap data = job.getJobDataMap();
+    logger.warn( "Not running " + job.getKey() + " this time: the permission of its owner couldn't be checked ("
+      + why.getMessage() + "); the next run checks again" );
+    AuditTrail.record( AuditEvent.of( AUDIT_SKIPPED )
+      .actor( "scheduler" )
+      .target( job.getKey().getName() )
+      .detail( "skipped this run: " + CANNOT_CHECK + " (owner " + data.get( ActionUtil.QUARTZ_ACTIONUSER ) + ", file "
+        + inputOf( data ) + "); the schedule isn't paused and its next run checks again" ) );
   }
 
   /** What reconcile did. */
@@ -388,8 +424,15 @@ public class EnginePause extends TriggerListenerSupport {
       }
       return true;
     }
-    // CWBA-1130: the owner lost a permission between two checks: the schedule pauses instead of running
-    IPluginAccess.Missing missing = permissionMissing( data, null );
+    // CWBA-1130: the owner lost a permission between two checks: the schedule pauses instead of running. When it can't
+    // be checked, this one run doesn't happen (the schedule isn't paused; the sweep pauses only on a clear answer).
+    IPluginAccess.Missing missing;
+    try {
+      missing = permissionMissingNow( data );
+    } catch ( RuntimeException e ) {
+      skipped( job, e );
+      return true;
+    }
     if ( missing != null ) {
       try {
         pause( context.getScheduler(), job, missing );

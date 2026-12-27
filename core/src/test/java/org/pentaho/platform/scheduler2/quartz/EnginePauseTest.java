@@ -299,13 +299,58 @@ public class EnginePauseTest {
   }
 
   @Test
-  public void aCheckThatFailsPausesNothing() throws Exception {
+  public void aCheckThatFailsPausesNothingButTheRunIsSkipped() throws Exception {
     EnginePause pause = new EnginePause( installed::contains, now::get, ( owner, file ) -> {
-      throw new IllegalStateException( "no role service" );
+      throw new com.crosswalkdata.platform.api.permissions.IPluginAccess.CannotCheck( "no role service" );
     } );
     JobKey pats = owned( "Load", "pat", "/public/load.ktr" );
-    assertEquals( 0, pause.reconcile( quartz ).paused );
-    assertFalse( pause.vetoJobExecution( null, context( pats, T0 ) ) );
+    java.util.List<org.pentaho.platform.api.audit.AuditEvent> audited = new java.util.ArrayList<>();
+    org.pentaho.platform.api.audit.IAuditLog log = audited::add;
+    org.pentaho.platform.api.engine.IPentahoObjectRegistration registered =
+      org.pentaho.platform.engine.core.system.PentahoSystem.registerObject( log,
+        org.pentaho.platform.api.engine.IPentahoRegistrableObjectFactory.Types.INTERFACES );
+    try {
+      // the sweep decides nothing on a guess
+      assertEquals( 0, pause.reconcile( quartz ).paused );
+      assertEquals( Trigger.TriggerState.NORMAL, state( pats ) );
+
+      // the run is the only gate: it doesn't happen, and the schedule isn't paused
+      assertTrue( pause.vetoJobExecution( null, context( pats, T0 ) ) );
+      assertEquals( Trigger.TriggerState.NORMAL, state( pats ) );
+      assertFalse( data( pats ).containsKey( EnginePause.PAUSED_FOR_PERMISSION ) );
+      assertEquals( 1, audited.size() );
+      assertEquals( EnginePause.AUDIT_SKIPPED, audited.get( 0 ).getType() );
+      assertEquals( "Load", audited.get( 0 ).getTarget() );
+      assertTrue( audited.get( 0 ).getDetail(), audited.get( 0 ).getDetail().contains( "permission could not be checked" ) );
+    } finally {
+      registered.remove();
+    }
+  }
+
+  @Test
+  public void anyFailureOfTheCheckSkipsTheRun() throws Exception {
+    EnginePause pause = new EnginePause( installed::contains, now::get, ( owner, file ) -> {
+      throw new IllegalStateException( "repository down" );
+    } );
+    JobKey pats = owned( "Load", "pat", "/public/load.ktr" );
+    assertTrue( pause.vetoJobExecution( null, context( pats, T0 ) ) );
     assertEquals( Trigger.TriggerState.NORMAL, state( pats ) );
+    JobKey unowned = schedule( "Other", "/public/load.ktr" );
+    assertFalse( "a schedule with no owner has nothing to check", pause.vetoJobExecution( null, context( unowned, T0 ) ) );
+  }
+
+  @Test
+  public void laterRunsCheckAgain() throws Exception {
+    java.util.concurrent.atomic.AtomicBoolean down = new java.util.concurrent.atomic.AtomicBoolean( true );
+    EnginePause pause = new EnginePause( installed::contains, now::get, ( owner, file ) -> {
+      if ( down.get() ) {
+        throw new com.crosswalkdata.platform.api.permissions.IPluginAccess.CannotCheck( "no role service" );
+      }
+      return java.util.Optional.empty();
+    } );
+    JobKey pats = owned( "Load", "pat", "/public/load.ktr" );
+    assertTrue( pause.vetoJobExecution( null, context( pats, T0 ) ) );
+    down.set( false );
+    assertFalse( pause.vetoJobExecution( null, context( pats, T0 + HOUR ) ) );
   }
 }
