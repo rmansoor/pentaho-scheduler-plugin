@@ -257,6 +257,20 @@ public class QuartzScheduler implements IScheduler {
     return ret;
   }
 
+  /** The job parameter that keeps a schedule's repeat count (CWBA-1246). */
+  public static final String REPEAT_COUNT = "helix.repeatCount";
+
+  static int repeatCountOf( Object kept ) {
+    if ( kept instanceof Number ) {
+      return ( (Number) kept ).intValue();
+    }
+    try {
+      return kept == null ? -1 : Integer.parseInt( kept.toString().trim() );
+    } catch ( NumberFormatException e ) {
+      return -1;
+    }
+  }
+
   public static MutableTrigger createQuartzTrigger( IJobTrigger jobTrigger, QuartzJobKey jobId ) throws SchedulerException {
     validateJobTrigger( jobTrigger );
 
@@ -370,6 +384,41 @@ public class QuartzScheduler implements IScheduler {
     calendarIntervalTrigger.setStartTime( startDateCal.getTime() );
     if ( tz != null ) {
       calendarIntervalTrigger.setTimeZone( tz );
+    }
+    // CWBA-1246: a calendar-interval trigger has no repeat count, so "repeat N more times" was dropped and the
+    // schedule repeated without end. It is kept as the time of its last run, unless the end time comes first.
+    int repeats = simpleTrigger.getRepeatCount();
+    if ( repeats > 0 && !UI_PASS_PARAM_RUN_ONCE.equalsIgnoreCase( simpleTrigger.getUiPassParam() ) ) {
+      Date last = lastFireTime( calendarIntervalTrigger, repeats );
+      // Quartz ends before the end time, so the end is just after the last run (runs are at least a second apart)
+      Date end = last == null ? null : new Date( last.getTime() + 1 );
+      if ( end != null && ( triggerEndDate == null || end.before( triggerEndDate ) ) ) {
+        calendarIntervalTrigger.setEndTime( end );
+      }
+    }
+  }
+
+  /** Repeat counts above this are taken as "without end" (an end that far off is the same, and isn't worth computing). */
+  static final int MOST_REPEATS = 1_000_000;
+
+  /**
+   * The time of the trigger's run after its first and {@code repeats} more, by its own calendar (so a daily run keeps
+   * its time of day over a daylight-saving change); null when there are more than {@link #MOST_REPEATS}.
+   */
+  static Date lastFireTime( CalendarIntervalTriggerImpl trigger, int repeats ) {
+    if ( repeats > MOST_REPEATS ) {
+      return null;
+    }
+    Date end = trigger.getEndTime();
+    trigger.setEndTime( null );
+    try {
+      Date fire = trigger.getFireTimeAfter( new Date( trigger.getStartTime().getTime() - 1 ) );
+      for ( int i = 0; i < repeats && fire != null; i++ ) {
+        fire = trigger.getFireTimeAfter( fire );
+      }
+      return fire;
+    } finally {
+      trigger.setEndTime( end );
     }
   }
 
@@ -596,6 +645,13 @@ public class QuartzScheduler implements IScheduler {
 
     if ( trigger.getUiPassParam() != null ) {
       jobParams.put( RESERVEDMAPKEY_UIPASSPARAM, trigger.getUiPassParam() );
+    }
+    // CWBA-1246: the repeat count asked for, which the trigger keeps only as its end time, for reading the schedule back
+    if ( trigger instanceof SimpleJobTrigger && ( (SimpleJobTrigger) trigger ).getRepeatCount() > 0
+      && !UI_PASS_PARAM_RUN_ONCE.equalsIgnoreCase( trigger.getUiPassParam() ) ) {
+      jobParams.put( REPEAT_COUNT, ( (SimpleJobTrigger) trigger ).getRepeatCount() );
+    } else {
+      jobParams.remove( REPEAT_COUNT );
     }
 
     if ( !jobParams.containsKey( RESERVEDMAPKEY_LINEAGE_ID ) ) {
@@ -1185,7 +1241,8 @@ public class QuartzScheduler implements IScheduler {
       }
 
       simpleJobTrigger.setRepeatInterval( interval );
-      simpleJobTrigger.setRepeatCount( -1 ); // field not used but previous convention was to set it to -1
+      // CWBA-1246: the count asked for (kept as the trigger's end time), else -1, the previous convention
+      simpleJobTrigger.setRepeatCount( repeatCountOf( job.getJobParams().get( REPEAT_COUNT ) ) );
       simpleJobTrigger.setTimeZone( calendarIntervalTrigger.getTimeZone().getID() );
       job.setJobTrigger( simpleJobTrigger );
 
