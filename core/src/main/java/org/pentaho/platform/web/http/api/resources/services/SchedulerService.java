@@ -149,6 +149,9 @@ public class SchedulerService implements ISchedulerServicePlugin {
     if ( !hasActionUser( scheduleRequest ) ) {
       addJobScheduleParam( scheduleRequest,
         getJobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, getSession().getName() ) );
+    } else if ( !namesCallerAsOwner( scheduleRequest ) && !canAdminister() ) {
+      // a schedule runs as its owner: only administrators may make one for somebody else
+      throw new IllegalAccessException();
     }
 
     logger.debug( "checking input file" );
@@ -321,6 +324,11 @@ public class SchedulerService implements ISchedulerServicePlugin {
     throws IllegalAccessException, IOException, SchedulerException {
     Job job = (Job) getJob( scheduleRequest.getJobId() );
 
+    if ( job != null && !mayChange( job ) ) {
+      // the owner's, or an administrator's, to change; Schedule Content covers one's own schedules only
+      throw new IllegalAccessException();
+    }
+
     if ( job != null ) {
       addJobScheduleParam( scheduleRequest, getJobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, job
         .getUserName() ) );
@@ -349,11 +357,11 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
   @Override
   public Job triggerNow( String jobId ) throws SchedulerException {
-    Job job = (Job) getJob( jobId );
-
     // the owner, or someone allowed to administer security: being allowed to schedule isn't enough to run another
-    // person's schedule
-    if ( job != null && ( getSession().getName().equals( job.getUserName() ) || canAdminister() ) ) {
+    // person's schedule. {@code null} when the schedule isn't there or isn't the caller's.
+    Job job = jobTheCallerMayChange( jobId );
+
+    if ( job != null ) {
       getScheduler().triggerNow( jobId );
       // update job state
       job = (Job) getJob( jobId );
@@ -502,38 +510,68 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
   @Override
   public JobState pauseJob( String jobId ) throws SchedulerException {
-    Job job = (Job) getJob( jobId );
-
-    if ( isScheduleAllowed() || isExecuteScheduleAllowed() || getSession().getName().equals( job.getUserName() ) ) {
-      getScheduler().pauseJob( jobId );
-      job = (Job) getJob( jobId );
+    // null when the schedule isn't there or isn't the caller's (owner or administrator only)
+    if ( jobTheCallerMayChange( jobId ) == null ) {
+      return null;
     }
 
-    return job.getState();
+    getScheduler().pauseJob( jobId );
+    Job job = (Job) getJob( jobId );
+    return job == null ? null : job.getState();
   }
 
   @Override
   public JobState resumeJob( String jobId ) throws SchedulerException {
-    Job job = (Job) getJob( jobId );
-
-    if ( isScheduleAllowed() || isExecuteScheduleAllowed() || getSession().getName().equals( job.getUserName() ) ) {
-      getScheduler().resumeJob( jobId );
-      job = (Job) getJob( jobId );
+    // null when the schedule isn't there or isn't the caller's (owner or administrator only)
+    if ( jobTheCallerMayChange( jobId ) == null ) {
+      return null;
     }
 
-    return job.getState();
+    getScheduler().resumeJob( jobId );
+    Job job = (Job) getJob( jobId );
+    return job == null ? null : job.getState();
   }
 
   @Override
   public synchronized boolean removeJob( String jobId ) throws SchedulerException {
-    Job job = (Job) getJob( jobId );
-
-    if ( isScheduleAllowed() || getSession().getName().equals( job.getUserName() ) ) {
-      getScheduler().removeJob( jobId );
-      return true;
+    // false when the schedule isn't there or isn't the caller's (owner or administrator only)
+    if ( jobTheCallerMayChange( jobId ) == null ) {
+      return false;
     }
 
-    return false;
+    getScheduler().removeJob( jobId );
+    return true;
+  }
+
+  /**
+   * The schedule when it is there and the caller may change it, {@code null} otherwise: a caller refused learns no
+   * more than for a missing schedule. See {@link #mayChange(IJob)}.
+   */
+  protected Job jobTheCallerMayChange( String jobId ) throws SchedulerException {
+    if ( jobId == null ) {
+      return null;
+    }
+    Job job = (Job) getJob( jobId );
+    return job != null && mayChange( job ) ? job : null;
+  }
+
+  /**
+   * Whether the caller may change, run, or read this schedule: its owner, or someone allowed to administer security.
+   * Schedule Content (and Execute Schedules) cover one's own schedules only.
+   */
+  protected boolean mayChange( IJob job ) {
+    IPentahoSession session = getSession();
+    String caller = session == null ? null : session.getName();
+    return ( caller != null && caller.equals( job.getUserName() ) ) || canAdminister();
+  }
+
+  /** Whether the owner the request names is the caller. */
+  protected boolean namesCallerAsOwner( JobScheduleRequest scheduleRequest ) {
+    IPentahoSession session = getSession();
+    String caller = session == null ? null : session.getName();
+    return caller != null && scheduleRequest.getJobParameters().stream()
+      .anyMatch( p -> IScheduler.RESERVEDMAPKEY_ACTIONUSER.equals( p.getName() )
+        && p.getValue() instanceof String && caller.equals( ( (String) p.getValue() ).trim() ) );
   }
 
   @SuppressWarnings( "java:S112" )
@@ -705,9 +743,10 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
   @Override
   public JobState getJobState( JobRequest jobRequest ) throws SchedulerException {
-    Job job = (Job) getJob( jobRequest.getJobId() );
+    // the owner's or an administrator's to read; a missing schedule answers as a refused one
+    Job job = jobTheCallerMayChange( jobRequest == null ? null : jobRequest.getJobId() );
 
-    if ( isScheduleAllowed() || getSession().getName().equals( job.getUserName() ) ) {
+    if ( job != null ) {
       return job.getState();
     }
 
@@ -804,12 +843,12 @@ public class SchedulerService implements ISchedulerServicePlugin {
     // this authentication wasn't matching with the job username, changed to get name via the current session
     final String principalName = session.getName();
     final boolean canAdminister = canAdminister();
-    final boolean canExecuteSchedule = isExecuteScheduleAllowed();
-    // a token made for an external scheduler (CWBA-614) lists its user's own schedules only
+    // a token made for an external scheduler (CWBA-614) lists its user's own schedules only; so does everyone who
+    // doesn't administer security (Schedule Content and Execute Schedules cover one's own schedules)
     final boolean scoped = signedInWithScopedToken();
 
     return getScheduler().getJobs( job -> {
-      if ( !scoped && ( canAdminister || canExecuteSchedule ) ) {
+      if ( !scoped && canAdminister ) {
         return !IBlockoutManager.BLOCK_OUT_JOB_NAME.equals( job.getJobName() );
       }
 

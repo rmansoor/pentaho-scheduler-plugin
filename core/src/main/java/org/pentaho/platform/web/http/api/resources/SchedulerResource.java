@@ -344,7 +344,9 @@ public class SchedulerResource implements ISchedulerResource {
   public Response triggerNow( JobRequest jobRequest ) {
     logDeprecationWarning( "POST", "/triggerNow" );
     try {
-      return buildPlainTextOkResponse( schedulerService.triggerNow( jobRequest.getJobId() ).getState().name() );
+      Job job = schedulerService.triggerNow( jobRequest.getJobId() );
+      // not there, or not the caller's (owner or administrator only)
+      return job == null ? buildStatusResponse( Status.NOT_FOUND ) : buildPlainTextOkResponse( job.getState().name() );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
@@ -1039,7 +1041,8 @@ public class SchedulerResource implements ISchedulerResource {
     logDeprecationWarning( "POST", "/pauseJob" );
     try {
       JobState state = schedulerService.pauseJob( jobRequest.getJobId() );
-      return buildPlainTextOkResponse( state.name() );
+      // not there, or not the caller's (owner or administrator only)
+      return state == null ? buildStatusResponse( Status.NOT_FOUND ) : buildPlainTextOkResponse( state.name() );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
@@ -1086,7 +1089,8 @@ public class SchedulerResource implements ISchedulerResource {
     logDeprecationWarning( "POST", "/resumeJob" );
     try {
       JobState state = schedulerService.resumeJob( jobRequest.getJobId() );
-      return buildPlainTextOkResponse( state.name() );
+      // not there, or not the caller's (owner or administrator only)
+      return state == null ? buildStatusResponse( Status.NOT_FOUND ) : buildPlainTextOkResponse( state.name() );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
@@ -1164,18 +1168,17 @@ public class SchedulerResource implements ISchedulerResource {
   public Response deleteJob( JobRequest jobRequest ) {
     logDeprecationWarning( "PUT", "/removeJob" );
     try {
-      return buildPlainTextOkResponse( deleteJob( jobRequest.getJobId() ) );
+      String state = deleteJob( jobRequest.getJobId() );
+      // not there, or not the caller's (owner or administrator only)
+      return state == null ? buildStatusResponse( Status.NOT_FOUND ) : buildPlainTextOkResponse( state );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
   }
 
+  /** {@code REMOVED}, or {@code null} when the schedule isn't there or isn't the caller's. */
   private String deleteJob( String jobId ) throws SchedulerException {
-    if ( schedulerService.removeJob( jobId ) ) {
-      return REMOVED_JOB_STATE;
-    }
-
-    return schedulerService.getJob( jobId ).getState().name();
+    return schedulerService.removeJob( jobId ) ? REMOVED_JOB_STATE : null;
   }
 
   /**
@@ -1238,6 +1241,9 @@ public class SchedulerResource implements ISchedulerResource {
 
       try {
         newState = deleteJob( jobId );
+        if ( newState == null ) {
+          newState = ERROR_JOB_STATE;
+        }
       } catch ( Exception e ) {
         newState = ERROR_JOB_STATE;
       }
