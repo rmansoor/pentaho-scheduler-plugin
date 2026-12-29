@@ -301,6 +301,12 @@ public class QuartzScheduler implements IScheduler {
     return jobDetail;
   }
 
+  /** A job the scheduler made to retry a failed run once (see ActionAdapterQuartzJob). */
+  static boolean isRestart( JobDetail jobDetail ) {
+    Object flag = jobDetail.getJobDataMap() == null ? null : jobDetail.getJobDataMap().get( RESERVEDMAPKEY_RESTART_FLAG );
+    return flag != null && Boolean.parseBoolean( String.valueOf( flag ) );
+  }
+
   /** Whether several servers share this scheduler's store (Quartz clustering). */
   boolean isSharedStore() {
     try {
@@ -735,6 +741,10 @@ public class QuartzScheduler implements IScheduler {
               logger.debug( "Job deleted while the jobs were listed, left out: " + jobKey );
               continue;
             }
+            if ( isRestart( jobDetail ) ) {
+              // CWBA-1013: the scheduler's one retry of a failed run belongs to its schedule; it isn't a schedule
+              continue;
+            }
             Job job = new Job();
             job.setGroupName( groupName );
             job.setUserName( jobDetail.getKey().getGroup() );
@@ -960,6 +970,7 @@ public class QuartzScheduler implements IScheduler {
       JobKey key = new JobKey( jobId, QuartzJobKey.parse( jobId ).getUserName() );
       scheduler.deleteJob( key );
       forgetLastFailure( key );
+      forgetRuns( key );
       RunQueue queue = RunQueue.active();
       if ( queue != null ) {
         queue.dropQueued( key ); // CWBA-612: its runs waiting in the queue go with it
@@ -1268,8 +1279,23 @@ public class QuartzScheduler implements IScheduler {
     }
   }
 
+  /** CWBA-1023: a deleted schedule's runs and their reasons go with it, from the shared store's journal. */
+  private void forgetRuns( JobKey key ) {
+    RunJournal journal = runJournal;
+    if ( journal == null ) {
+      return;
+    }
+    try {
+      journal.forget( key );
+    } catch ( java.sql.SQLException | RuntimeException e ) {
+      logger.warn( "Couldn't remove the runs of " + key + ": " + e.getMessage() );
+    }
+  }
+
   /** CWBA-608: with a shared schedule store, what the console shows about it; {@code null} otherwise. */
   private volatile SharedStoreStatus sharedStoreStatus;
+
+  private volatile RunJournal runJournal;
 
   public SharedStoreStatus getSharedStoreStatus() {
     return sharedStoreStatus;
@@ -1277,6 +1303,15 @@ public class QuartzScheduler implements IScheduler {
 
   public void setSharedStoreStatus( SharedStoreStatus sharedStoreStatus ) {
     this.sharedStoreStatus = sharedStoreStatus;
+  }
+
+  /** CWBA-1012: the runs of each schedule, on one server or several; null without a database store. */
+  public RunJournal getRunJournal() {
+    return runJournal;
+  }
+
+  public void setRunJournal( RunJournal runJournal ) {
+    this.runJournal = runJournal;
   }
 
   public ClusterPause getClusterPause() {

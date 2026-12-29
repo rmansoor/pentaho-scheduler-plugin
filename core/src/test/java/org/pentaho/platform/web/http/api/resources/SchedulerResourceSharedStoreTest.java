@@ -75,11 +75,23 @@ public class SchedulerResourceSharedStoreTest {
   }
 
   @Test
-  public void eventsAreEmptyWhenTheStoreIsNotShared() throws Exception {
+  public void aSingleServerWithoutARunJournalHasNoEvents() throws Exception {
     doReturn( job ).when( resource.schedulerService ).getJobInfo( job.getJobId() );
     Response r = resource.getJobEvents( job.getJobId(), 50 );
     assertEquals( 200, r.getStatus() );
-    assertEquals( "{\"events\":[]}", r.getEntity() );
+    assertEquals( "{\"events\":[],\"skippedRecorded\":false}", r.getEntity() );
+  }
+
+  @Test
+  public void aSingleServerListsTheRunsItsJournalRecorded() throws Exception {
+    // CWBA-1012
+    doReturn( job ).when( resource.schedulerService ).getJobInfo( job.getJobId() );
+    org.pentaho.platform.scheduler2.quartz.RunJournal journal =
+      org.mockito.Mockito.mock( org.pentaho.platform.scheduler2.quartz.RunJournal.class );
+    doReturn( journal ).when( scheduler ).getRunJournal();
+    doReturn( List.of() ).when( journal ).list( eq( new JobKey( job.getJobId(), "suzy" ) ), eq( 20 ) );
+    assertEquals( "{\"events\":[],\"skippedRecorded\":false}", resource.getJobEvents( job.getJobId(), 20 ).getEntity() );
+    org.mockito.Mockito.verify( journal ).list( eq( new JobKey( job.getJobId(), "suzy" ) ), eq( 20 ) );
   }
 
   @Test
