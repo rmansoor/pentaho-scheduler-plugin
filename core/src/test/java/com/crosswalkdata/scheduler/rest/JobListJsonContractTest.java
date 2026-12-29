@@ -57,8 +57,9 @@ import static org.mockito.Mockito.mock;
 public class JobListJsonContractTest extends JerseyTest {
 
   /** ISO 8601 date and time, optional fraction, numeric UTC offset. */
+  /** ISO 8601 with its offset: Z when the server runs in UTC, +hh:mm or -hh:mm otherwise. */
   private static final Pattern ISO_WITH_OFFSET =
-    Pattern.compile( "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?[+-]\\d{2}:\\d{2}" );
+    Pattern.compile( "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})" );
 
   private static final Date START = new Date( 1408031160000L ); // 2014-08-14T15:46:00Z
   private static final Date END = new Date( 1408117560000L );
