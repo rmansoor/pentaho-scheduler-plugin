@@ -24,6 +24,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -120,6 +121,54 @@ public class LastRunFailuresTest {
     worked.getMergedJobDataMap().put( PerPersonRuns.RETRY_OF, job.getName() );
     failures.jobWasExecuted( worked, null );
     assertTrue( failures.all().isEmpty() );
+  }
+
+  @Test
+  public void theRetryOfAFailedRunIsNotedOnItsScheduleNotAsAOneTimeSchedule() throws Exception {
+    // CWBA-1013: Run now on a daily schedule fails; the scheduler's retry (a one-time job under the same name) fails too
+    failures.jobWasExecuted( run( job, T0, "First.", true ), new JobExecutionException( "x" ) );
+    JobKey retry = new JobKey( "suzy\tSales\t8", "suzy" );
+    JobExecutionContext run = run( retry, T0 + 100, "Again.", false );
+    run.getMergedJobDataMap().put( QuartzScheduler.RESERVEDMAPKEY_RESTART_FLAG, Boolean.TRUE );
+    run.getMergedJobDataMap().put( PerPersonRuns.RETRY_OF, job.getName() );
+    run.getMergedJobDataMap().put( LastRunFailures.RETRY_ONCE, "false" );
+    failures.jobWasExecuted( run, new JobExecutionException( "x" ) );
+
+    Map<JobKey, LastRunFailures.Failure> all = failures.all();
+    assertEquals( 1, all.size() );
+    assertEquals( "Again.", all.get( job ).reason );
+    assertFalse( all.get( job ).once );
+    assertTrue( failures.once().isEmpty() );
+  }
+
+  @Test
+  public void theFailedRetryOfAOneTimeScheduleIsListedOnceUnderIt() throws Exception {
+    failures.jobWasExecuted( run( job, T0, "First.", false ), new JobExecutionException( "x" ) );
+    JobExecutionContext run = run( new JobKey( "suzy\tSales\t8", "suzy" ), T0 + 100, "Again.", false );
+    run.getMergedJobDataMap().put( PerPersonRuns.RETRY_OF, job.getName() );
+    run.getMergedJobDataMap().put( LastRunFailures.RETRY_ONCE, "true" );
+    failures.jobWasExecuted( run, new JobExecutionException( "x" ) );
+
+    assertEquals( 1, failures.once().size() );
+    assertEquals( job, failures.once().get( 0 ).job );
+  }
+
+  @Test
+  public void runNowOnAScheduleThatRunsAgainIsNotAOneTimeFailure() throws Exception {
+    // the manual trigger of Run now never fires again, but the schedule's own trigger does
+    JobExecutionContext run = run( job, T0, "Why.", false );
+    org.quartz.Scheduler quartz = mock( org.quartz.Scheduler.class );
+    Trigger daily = mock( Trigger.class );
+    when( daily.getKey() ).thenReturn( new org.quartz.TriggerKey( "daily", "suzy" ) );
+    when( daily.getNextFireTime() ).thenReturn( new Date( T0 + 86_400_000L ) );
+    Trigger manual = run.getTrigger();
+    when( manual.getKey() ).thenReturn( new org.quartz.TriggerKey( "MT_1", "suzy" ) );
+    doReturn( java.util.Arrays.asList( manual, daily ) ).when( quartz ).getTriggersOfJob( job );
+    when( run.getScheduler() ).thenReturn( quartz );
+
+    assertFalse( LastRunFailures.wontRunAgain( run ) );
+    failures.jobWasExecuted( run, new JobExecutionException( "x" ) );
+    assertTrue( failures.once().isEmpty() );
   }
 
   @Test

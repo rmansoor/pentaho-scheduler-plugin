@@ -61,6 +61,7 @@ import org.pentaho.platform.api.scheduler2.LastSkipped;
 import org.pentaho.platform.engine.core.system.PentahoSessionHolder;
 import org.pentaho.platform.scheduler2.quartz.LastRunFailures;
 import org.pentaho.platform.scheduler2.quartz.QuartzScheduler;
+import org.pentaho.platform.scheduler2.quartz.RunJournal;
 import org.pentaho.platform.scheduler2.quartz.SharedStoreStatus;
 import org.pentaho.platform.security.policy.rolebased.actions.AdministerSecurityAction;
 import org.quartz.JobKey;
@@ -299,7 +300,9 @@ public class SchedulerResource implements ISchedulerResource {
   } )
   public Response triggerNow( JobRequest jobRequest ) {
     try {
-      return buildPlainTextOkResponse( schedulerService.triggerNow( jobRequest.getJobId() ).getState().name() );
+      Job job = schedulerService.triggerNow( jobRequest.getJobId() );
+      // not there, or not the caller's (owner or administrator only)
+      return job == null ? buildStatusResponse( Status.NOT_FOUND ) : buildPlainTextOkResponse( job.getState().name() );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
@@ -966,7 +969,8 @@ public class SchedulerResource implements ISchedulerResource {
   public Response pauseJob( JobRequest jobRequest ) {
     try {
       JobState state = schedulerService.pauseJob( jobRequest.getJobId() );
-      return buildPlainTextOkResponse( state.name() );
+      // not there, or not the caller's (owner or administrator only)
+      return state == null ? buildStatusResponse( Status.NOT_FOUND ) : buildPlainTextOkResponse( state.name() );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
@@ -1013,7 +1017,8 @@ public class SchedulerResource implements ISchedulerResource {
   public Response resumeJob( JobRequest jobRequest ) {
     try {
       JobState state = schedulerService.resumeJob( jobRequest.getJobId() );
-      return buildPlainTextOkResponse( state.name() );
+      // not there, or not the caller's (owner or administrator only)
+      return state == null ? buildStatusResponse( Status.NOT_FOUND ) : buildPlainTextOkResponse( state.name() );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
@@ -1093,7 +1098,8 @@ public class SchedulerResource implements ISchedulerResource {
       if ( schedulerService.removeJob( jobRequest.getJobId() ) ) {
         return buildPlainTextOkResponse( "REMOVED" );
       }
-      return buildPlainTextOkResponse( schedulerService.getJob( jobRequest.getJobId() ).getState().name() );
+      // not there, or not the caller's (owner or administrator only)
+      return buildStatusResponse( Status.NOT_FOUND );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
@@ -1612,6 +1618,11 @@ public class SchedulerResource implements ISchedulerResource {
     return scheduler instanceof QuartzScheduler ? ( (QuartzScheduler) scheduler ).getSharedStoreStatus() : null;
   }
 
+  protected RunJournal runJournal() {
+    IScheduler scheduler = schedulerService.getScheduler();
+    return scheduler instanceof QuartzScheduler ? ( (QuartzScheduler) scheduler ).getRunJournal() : null;
+  }
+
   protected boolean canAdministerSecurity() {
     IAuthorizationPolicy policy = PentahoSystem.get( IAuthorizationPolicy.class );
     return policy != null && policy.isAllowed( AdministerSecurityAction.NAME );
@@ -1650,6 +1661,29 @@ public class SchedulerResource implements ISchedulerResource {
     return PentahoSessionHolder.getSession() == null ? null : PentahoSessionHolder.getSession().getName();
   }
 
+  /** CWBA-1023: a copy of a history with every run's reason and code taken out. */
+  @SuppressWarnings( "unchecked" )
+  static Map<String, Object> withoutReasons( Map<String, Object> body ) {
+    Object events = body == null ? null : body.get( "events" );
+    if ( !( events instanceof List ) ) {
+      return body;
+    }
+    List<Object> kept = new ArrayList<>();
+    for ( Object e : (List<Object>) events ) {
+      if ( e instanceof Map ) {
+        Map<String, Object> copy = new LinkedHashMap<>( (Map<String, Object>) e );
+        copy.remove( "reason" );
+        copy.remove( "reasonCode" );
+        kept.add( copy );
+      } else {
+        kept.add( e );
+      }
+    }
+    Map<String, Object> out = new LinkedHashMap<>( body );
+    out.put( "events", kept );
+    return out;
+  }
+
   /** Whether the caller may read why a run of this owner's schedule failed: the owner, and administrators. */
   protected boolean mayReadReason( String owner, String caller, boolean admin ) {
     return admin || ( caller != null && caller.equals( owner ) );
@@ -1674,7 +1708,10 @@ public class SchedulerResource implements ISchedulerResource {
       for ( Job job : jobs ) {
         LastRunFailures.Failure f = all.get( new JobKey( job.getJobId(), job.getUserName() ) );
         if ( f != null ) {
-          job.setLastFailure( new LastFailure( f.at, mayReadReason( job.getUserName(), caller, admin ) ? f.reason : null ) );
+          boolean mayRead = mayReadReason( job.getUserName(), caller, admin );
+          LastFailure last = new LastFailure( f.at, mayRead ? f.reason : null );
+          last.setReasonCode( mayRead ? f.code : null ); // CWBA-1023: even a code says something about someone's access
+          job.setLastFailure( last );
         }
       }
     } catch ( Exception e ) {
@@ -1711,6 +1748,7 @@ public class SchedulerResource implements ISchedulerResource {
         row.put( "inputFile", f.inputFile );
         row.put( "at", f.at );
         row.put( "reason", f.reason );
+        row.put( "reasonCode", f.code ); // CWBA-1023; only the owner and administrators reach this row
         out.add( row );
       }
       return buildStatusResponse( Status.OK, Map.of( "failures", out ) );
@@ -1791,7 +1829,12 @@ public class SchedulerResource implements ISchedulerResource {
     SharedStoreStatus status = sharedStoreStatus();
     try {
       JobKey key = new JobKey( job.getJobId(), job.getUserName() );
-      Map<String, Object> body = status == null ? Map.of( "events", List.of() ) : status.events( key, limit );
+      // CWBA-1012: a single server shows the runs it recorded, and says it records no skipped runs
+      Map<String, Object> body = status != null ? status.events( key, limit )
+        : SharedStoreStatus.runEvents( runJournal(), key, limit );
+      if ( !mayReadReason( job.getUserName(), callerName(), canAdministerSecurity() ) ) {
+        body = withoutReasons( body ); // CWBA-1023: others see that a run failed, never why
+      }
       return buildStatusResponse( Status.OK, withQueuedRuns( body, key ) );
     } catch ( Exception e ) {
       logger.error( "Couldn't read the skipped runs of " + jobId + ": " + e.getMessage(), e );

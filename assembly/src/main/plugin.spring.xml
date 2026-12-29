@@ -81,11 +81,9 @@ PentahoSystem which is initialized after Spring
     <pen:publish as-type="INTERFACES"/>
   </bean>
 
-  <bean id="versionchecker" class="org.pentaho.platform.scheduler2.versionchecker.VersionCheckerAction" scope="prototype"/>
   <bean id="blockoutaction" class="org.pentaho.platform.scheduler2.blockout.BlockoutAction" scope="prototype"/>
 
   <util:map id="ActionClassToBeanMapping">
-    <entry key="org.pentaho.platform.scheduler2.versionchecker.VersionCheckerAction" value="versionchecker" />
     <entry key="org.pentaho.platform.scheduler2.blockout.BlockoutAction" value="blockoutaction" />
   </util:map>
 
@@ -103,6 +101,8 @@ PentahoSystem which is initialized after Spring
   <bean class="org.pentaho.platform.web.http.api.resources.SchedulerResource"/>
   <bean class="org.pentaho.platform.web.http.api.resources.BlockoutResource"/>
   <bean class="org.pentaho.platform.JaxbContextResolver"/>
+  <bean class="com.crosswalkdata.scheduler.rest.SchedulerJsonProvider"/>
+  <bean class="com.crosswalkdata.scheduler.rest.StrictJsonUnmarshallers"/>
   <bean class="org.pentaho.platform.scheduler2.quartz.BlockingQuartzJob"/>
   <bean class="org.pentaho.platform.scheduler2.quartz.QuartzSchedulerAvailability"/>
   <bean id="IJobScheduleRequest" class="org.pentaho.platform.web.http.api.resources.JobScheduleRequest"/>
@@ -129,11 +129,9 @@ PentahoSystem which is initialized after Spring
               methods="POST"/>
   </constructor-arg>
 </bean>
-  <bean id="embeddedVersionCheckSystemListener" class="org.pentaho.platform.scheduler2.versionchecker.EmbeddedVersionCheckSystemListener"/>
   <bean id="embeddedQuartzSystemListener" class="org.pentaho.platform.scheduler2.quartz.EmbeddedQuartzSystemListener" />
 
   <util:list id="schedulerLifecycleListenerList" list-class="java.util.ArrayList" value-type="org.pentaho.platform.api.engine.IPluginLifecycleListener">
     <ref bean="embeddedQuartzSystemListener"/>
-    <ref bean="embeddedVersionCheckSystemListener"/>
   </util:list>
 </beans>

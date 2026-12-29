@@ -111,6 +111,40 @@ public class RunJournalTest {
   }
 
   @Test
+  @SuppressWarnings( "unchecked" )
+  public void aSingleServerKeepsItsRunsForTheHistory() throws Exception {
+    // CWBA-1012: a single server's store has none of the cluster's tables; the journal makes its own and the History
+    // lists its runs, saying skipped runs aren't recorded
+    JdbcDataSource single = new JdbcDataSource();
+    single.setURL( "jdbc:h2:mem:cwba1012-" + java.util.UUID.randomUUID() + ";DB_CLOSE_DELAY=-1" );
+    try ( Connection open = single.getConnection() ) {
+      RunJournal journal = new RunJournal( single::getConnection, "QRTZ5_", "PentahoQuartzScheduler", "NON_CLUSTERED",
+        () -> now );
+      Map<String, Object> none = SharedStoreStatus.runEvents( journal, job, 50 );
+      assertEquals( Boolean.FALSE, none.get( "skippedRecorded" ) );
+      assertTrue( ( (List<Map<String, Object>>) none.get( "events" ) ).isEmpty() );
+
+      JobExecutionContext ok = run( T0, false, 0 );
+      journal.jobToBeExecuted( ok );
+      journal.jobWasExecuted( ok, null );
+      JobExecutionContext bad = run( T0 + 5_000, false, 0 );
+      journal.jobToBeExecuted( bad );
+      journal.jobWasExecuted( bad, new JobExecutionException( "boom" ) );
+
+      Map<String, Object> body = SharedStoreStatus.runEvents( journal, job, 50 );
+      List<Map<String, Object>> events = (List<Map<String, Object>>) body.get( "events" );
+      assertEquals( 2, events.size() );
+      assertEquals( T0 + 5_000, events.get( 0 ).get( "at" ) );
+      assertEquals( SharedStoreStatus.RAN, events.get( 0 ).get( "kind" ) );
+      assertEquals( RunJournal.FAILED, events.get( 0 ).get( "detail" ) );
+      assertEquals( RunJournal.DONE, events.get( 1 ).get( "detail" ) );
+      assertEquals( "NON_CLUSTERED", events.get( 1 ).get( "server" ) );
+      assertEquals( Boolean.FALSE, body.get( "skippedRecorded" ) );
+      assertEquals( 1, ( (List<?>) SharedStoreStatus.runEvents( journal, job, 1 ).get( "events" ) ).size() );
+    }
+  }
+
+  @Test
   public void aRunPutBackForLaterIsWrittenAsWaitingAndNotRunAgain() throws Exception {
     // CWBA-713: its owner already had their limit of background runs going (CWBA-482)
     RunJournal a = server( "a" );

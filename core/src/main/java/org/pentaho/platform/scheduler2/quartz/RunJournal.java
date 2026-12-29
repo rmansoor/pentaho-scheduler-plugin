@@ -34,6 +34,11 @@ import java.util.function.LongSupplier;
  *   and then the run is skipped. Otherwise it is written as RECOVERED, naming the server it was cut off on.</li>
  *   <li>Runs left RUNNING on a server that stopped checking in, and not run again, are marked INTERRUPTED by
  *   {@link #markInterrupted}.</li>
+ *   <li>CWBA-1023: a FAILED run keeps why: {@code REASON}, the action's own sentence for people (cleaned, one line, at
+ *   most {@link FailureReasons#LONGEST} characters), and {@code REASON_CODE} ({@link RunFailureCodes}). Both columns
+ *   are added to an older table in place ({@link TableColumns}); its rows keep them empty and read as OTHER.</li>
+ *   <li>Deleting a schedule deletes its runs ({@link #forget}); the table is the shared store's, so that is every
+ *   server's journal.</li>
  * </ul>
  */
 public class RunJournal implements JobListener {
@@ -56,8 +61,17 @@ public class RunJournal implements JobListener {
     public final String server;
     /** The server the run was cut off on, when it ran again; else {@code null}. */
     public final String interruptedOn;
+    /** CWBA-1023, for a FAILED run: the action's sentence, or {@code null}. */
+    public final String reason;
+    /** CWBA-1023, for a FAILED run: {@link RunFailureCodes}; {@code null} for a row from before it. */
+    public final String reasonCode;
 
     Run( JobKey job, Date due, Date started, Date ended, String state, String server, String interruptedOn ) {
+      this( job, due, started, ended, state, server, interruptedOn, null, null );
+    }
+
+    Run( JobKey job, Date due, Date started, Date ended, String state, String server, String interruptedOn,
+         String reason, String reasonCode ) {
       this.job = job;
       this.due = due;
       this.started = started;
@@ -65,6 +79,8 @@ public class RunJournal implements JobListener {
       this.state = state;
       this.server = server;
       this.interruptedOn = interruptedOn;
+      this.reason = reason;
+      this.reasonCode = reasonCode;
     }
   }
 
@@ -78,6 +94,7 @@ public class RunJournal implements JobListener {
   private volatile boolean tableChecked;
   private volatile Consumer<Run> onInterrupted;
   private volatile String queueTable;
+  private volatile boolean columnsChecked;
 
   public RunJournal( SkippedRuns.Connections connections, String prefix, String schedName, String instanceId,
                      LongSupplier clock ) {
@@ -145,14 +162,28 @@ public class RunJournal implements JobListener {
   public void jobWasExecuted( JobExecutionContext context, JobExecutionException error ) {
     JobKey job = context.getJobDetail().getKey();
     try ( Connection c = open() ) {
-      try ( PreparedStatement s = c.prepareStatement( "UPDATE " + table() + " SET ENDED = ?, STATE = ? WHERE"
-        + " SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND DUE_TIME = ?" ) ) {
+      String state = context.get( PerPersonRuns.DEFERRED ) != null ? WAITING : error == null ? DONE : FAILED;
+      String reason = null;
+      String code = null;
+      if ( FAILED.equals( state ) ) {
+        // CWBA-1023: why, as ActionAdapterQuartzJob left it; never the exception's message
+        Object said = context.get( LastRunFailures.REASON );
+        reason = cut( FailureReasons.clean( said instanceof String ? (String) said : null ), FailureReasons.LONGEST );
+        Object coded = context.get( RunFailureCodes.KEY );
+        code = reason != null ? RunFailureCodes.ACTION
+          : coded instanceof String && !RunFailureCodes.ACTION.equals( coded ) ? RunFailureCodes.known( (String) coded )
+          : RunFailureCodes.OTHER;
+      }
+      try ( PreparedStatement s = c.prepareStatement( "UPDATE " + table() + " SET ENDED = ?, STATE = ?, REASON = ?,"
+        + " REASON_CODE = ? WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND DUE_TIME = ?" ) ) {
         s.setLong( 1, clock.getAsLong() );
-        s.setString( 2, context.get( PerPersonRuns.DEFERRED ) != null ? WAITING : error == null ? DONE : FAILED );
-        s.setString( 3, schedName );
-        s.setString( 4, job.getName() );
-        s.setString( 5, job.getGroup() );
-        s.setLong( 6, dueTime( context ) );
+        s.setString( 2, state );
+        s.setString( 3, reason );
+        s.setString( 4, code );
+        s.setString( 5, schedName );
+        s.setString( 6, job.getName() );
+        s.setString( 7, job.getGroup() );
+        s.setLong( 8, dueTime( context ) );
         s.executeUpdate();
       }
     } catch ( SQLException e ) {
@@ -183,15 +214,15 @@ public class RunJournal implements JobListener {
     }
     List<Run> candidates = new ArrayList<>();
     try ( Connection c = open() ) {
-      try ( PreparedStatement s = c.prepareStatement( "SELECT DUE_TIME, STARTED, ENDED, STATE, INSTANCE_NAME,"
-        + " INTERRUPTED_ON, JOB_NAME, JOB_GROUP FROM " + table() + " WHERE SCHED_NAME = ? AND STATE = '" + RUNNING
+      try ( PreparedStatement s = c.prepareStatement( "SELECT " + COLUMNS + ", JOB_NAME, JOB_GROUP FROM " + table()
+        + " WHERE SCHED_NAME = ? AND STATE = '" + RUNNING
         + "' AND STARTED < ?" + deadServer ) ) {
         s.setString( 1, schedName );
         s.setLong( 2, deadBefore );
         s.setLong( 3, deadBefore );
         try ( ResultSet r = s.executeQuery() ) {
           while ( r.next() ) {
-            candidates.add( run( new JobKey( r.getString( 7 ), r.getString( 8 ) ), r ) );
+            candidates.add( run( new JobKey( r.getString( 9 ), r.getString( 10 ) ), r ) );
           }
         }
       }
@@ -245,9 +276,12 @@ public class RunJournal implements JobListener {
       if ( !tableExists( c ) ) {
         return out;
       }
-      try ( PreparedStatement s = c.prepareStatement( "SELECT DUE_TIME, STARTED, ENDED, STATE, INSTANCE_NAME,"
-        + " INTERRUPTED_ON FROM " + table() + " WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ?"
-        + " ORDER BY DUE_TIME DESC" ) ) {
+      if ( !columnsChecked ) {
+        c.setAutoCommit( true );
+        ensureColumns( c ); // a server that hasn't run anything since the upgrade still reads the new columns
+      }
+      try ( PreparedStatement s = c.prepareStatement( "SELECT " + COLUMNS + " FROM " + table()
+        + " WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? ORDER BY DUE_TIME DESC" ) ) {
         s.setString( 1, schedName );
         s.setString( 2, job.getName() );
         s.setString( 3, job.getGroup() );
@@ -269,8 +303,8 @@ public class RunJournal implements JobListener {
   }
 
   private Run find( Connection c, JobKey job, long due ) throws SQLException {
-    try ( PreparedStatement s = c.prepareStatement( "SELECT DUE_TIME, STARTED, ENDED, STATE, INSTANCE_NAME,"
-      + " INTERRUPTED_ON FROM " + table() + " WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND DUE_TIME = ?" ) ) {
+    try ( PreparedStatement s = c.prepareStatement( "SELECT " + COLUMNS + " FROM " + table()
+      + " WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND DUE_TIME = ?" ) ) {
       s.setString( 1, schedName );
       s.setString( 2, job.getName() );
       s.setString( 3, job.getGroup() );
@@ -285,13 +319,33 @@ public class RunJournal implements JobListener {
     long ended = r.getLong( 3 );
     boolean noEnd = r.wasNull();
     return new Run( job, new Date( r.getLong( 1 ) ), new Date( r.getLong( 2 ) ), noEnd ? null : new Date( ended ),
-      r.getString( 4 ), r.getString( 5 ), r.getString( 6 ) );
+      r.getString( 4 ), r.getString( 5 ), r.getString( 6 ), r.getString( 7 ), r.getString( 8 ) );
+  }
+
+  /** The columns {@link #run} reads, in its order. */
+  private static final String COLUMNS = "DUE_TIME, STARTED, ENDED, STATE, INSTANCE_NAME, INTERRUPTED_ON, REASON, REASON_CODE";
+
+  /** CWBA-1023: deletes a deleted schedule's runs, in the shared store, so from every server's journal. */
+  public void forget( JobKey job ) throws SQLException {
+    try ( Connection c = open() ) {
+      try ( PreparedStatement s = c.prepareStatement( "DELETE FROM " + table()
+        + " WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ?" ) ) {
+        s.setString( 1, schedName );
+        s.setString( 2, job.getName() );
+        s.setString( 3, job.getGroup() );
+        s.executeUpdate();
+      }
+    }
+  }
+
+  private static String cut( String text, int max ) {
+    return text == null || text.length() <= max ? text : text.substring( 0, max - 1 ) + "…";
   }
 
   private void upsert( Connection c, JobKey job, long due, long started, Long ended, String state, String cutOffOn )
     throws SQLException {
     try ( PreparedStatement s = c.prepareStatement( "UPDATE " + table() + " SET STARTED = ?, ENDED = NULL, STATE = ?,"
-      + " INSTANCE_NAME = ?, INTERRUPTED_ON = ? WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND DUE_TIME = ?" ) ) {
+      + " INSTANCE_NAME = ?, INTERRUPTED_ON = ?, REASON = NULL, REASON_CODE = NULL WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ? AND DUE_TIME = ?" ) ) {
       s.setLong( 1, started );
       s.setString( 2, state );
       s.setString( 3, instanceId );
@@ -335,6 +389,9 @@ public class RunJournal implements JobListener {
         ensureTable( c );
         tableChecked = true;
       }
+      if ( !columnsChecked ) {
+        ensureColumns( c );
+      }
       return c;
     } catch ( SQLException e ) {
       c.close();
@@ -346,6 +403,13 @@ public class RunJournal implements JobListener {
     return prefix + "HELIX_RUNS";
   }
 
+  /** CWBA-1023: the reason columns, on a table an older version made. */
+  private void ensureColumns( Connection c ) throws SQLException {
+    TableColumns.ensure( c, table(), "REASON", "VARCHAR(" + FailureReasons.LONGEST + ")" );
+    TableColumns.ensure( c, table(), "REASON_CODE", "VARCHAR(" + RunFailureCodes.LONGEST + ")" );
+    columnsChecked = true;
+  }
+
   private void ensureTable( Connection c ) throws SQLException {
     if ( tableExists( c ) ) {
       return;
@@ -354,7 +418,8 @@ public class RunJournal implements JobListener {
       s.execute( "CREATE TABLE " + table() + " (SCHED_NAME VARCHAR(120) NOT NULL, JOB_NAME VARCHAR(200) NOT NULL,"
         + " JOB_GROUP VARCHAR(200) NOT NULL, DUE_TIME NUMERIC(19, 0) NOT NULL, STARTED NUMERIC(19, 0) NOT NULL,"
         + " ENDED NUMERIC(19, 0), STATE VARCHAR(16) NOT NULL, INSTANCE_NAME VARCHAR(200) NOT NULL,"
-        + " INTERRUPTED_ON VARCHAR(200), PRIMARY KEY (SCHED_NAME, JOB_NAME, JOB_GROUP, DUE_TIME))" );
+        + " INTERRUPTED_ON VARCHAR(200), REASON VARCHAR(" + FailureReasons.LONGEST + "), REASON_CODE VARCHAR("
+        + RunFailureCodes.LONGEST + "), PRIMARY KEY (SCHED_NAME, JOB_NAME, JOB_GROUP, DUE_TIME))" );
     } catch ( SQLException e ) {
       if ( !tableExists( c ) ) {
         throw e;
