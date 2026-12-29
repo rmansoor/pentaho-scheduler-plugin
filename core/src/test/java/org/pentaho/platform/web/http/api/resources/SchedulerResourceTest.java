@@ -569,17 +569,8 @@ public class SchedulerResourceTest {
     String jobId = "jobId";
     doReturn( jobId ).when( mockJobRequest ).getJobId();
 
-    IJob mockJob = mock( IJob.class );
-    doReturn( mockJob ).when( schedulerResource.schedulerService ).getJob( jobId );
-
-    JobState mockJobState = JobState.BLOCKED;
-    doReturn( mockJobState ).when( mockJob ).getState();
-
     Response mockRemovedResponse = mock( Response.class );
     doReturn( mockRemovedResponse ).when( schedulerResource ).buildPlainTextOkResponse( "REMOVED" );
-
-    Response mockJobStateResponse = mock( Response.class );
-    doReturn( mockJobStateResponse ).when( schedulerResource ).buildPlainTextOkResponse( mockJobState.name() );
 
     // Test 1
     doReturn( true ).when( schedulerResource.schedulerService ).removeJob( jobId );
@@ -587,16 +578,28 @@ public class SchedulerResourceTest {
     Response testResponse = schedulerResource.removeJob( mockJobRequest );
     assertEquals( mockRemovedResponse, testResponse );
 
-    // Test 2
+    // Test 2: not there, or not the caller's: 404, and nothing about the schedule
     doReturn( false ).when( schedulerResource.schedulerService ).removeJob( jobId );
     testResponse = schedulerResource.removeJob( mockJobRequest );
-    assertEquals( mockJobStateResponse, testResponse );
+    assertEquals( 404, testResponse.getStatus() );
 
-    verify( mockJobRequest, times( 3 ) ).getJobId();
-    verify( schedulerResource.schedulerService, times( 1 ) ).getJob( jobId );
-    verify( mockJob, times( 1 ) ).getState();
+    verify( mockJobRequest, times( 2 ) ).getJobId();
+    verify( schedulerResource.schedulerService, times( 0 ) ).getJob( jobId );
     verify( schedulerResource, times( 1 ) ).buildPlainTextOkResponse( "REMOVED" );
-    verify( schedulerResource, times( 1 ) ).buildPlainTextOkResponse( mockJobState.name() );
+  }
+
+  /** Pause, resume and run now answer 404 for a schedule that isn't there or isn't the caller's. */
+  @Test
+  public void testNotTheCallersScheduleIsNotFound() throws Exception {
+    JobRequest request = mock( JobRequest.class );
+    doReturn( "theirs" ).when( request ).getJobId();
+    doReturn( null ).when( schedulerResource.schedulerService ).pauseJob( "theirs" );
+    doReturn( null ).when( schedulerResource.schedulerService ).resumeJob( "theirs" );
+    doReturn( null ).when( schedulerResource.schedulerService ).triggerNow( "theirs" );
+
+    assertEquals( 404, schedulerResource.pauseJob( request ).getStatus() );
+    assertEquals( 404, schedulerResource.resumeJob( request ).getStatus() );
+    assertEquals( 404, schedulerResource.triggerNow( request ).getStatus() );
   }
 
   @Test

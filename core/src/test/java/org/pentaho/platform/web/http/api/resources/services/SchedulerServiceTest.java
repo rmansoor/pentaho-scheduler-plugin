@@ -236,12 +236,13 @@ public class SchedulerServiceTest {
     assertEquals( "suzy", ownerOf( scheduleRequest ) );
   }
 
-  /** CWBA-404: a blank owner counts as none; a named owner is kept (who may name one is checked elsewhere). */
+  /** CWBA-404: a blank owner counts as none; a named owner is kept (naming somebody else takes an administrator). */
   @Test
   public void testCreateJobKeepsANamedOwnerAndReplacesABlankOne() throws Exception {
     IPentahoSession session = mock( IPentahoSession.class );
     doReturn( "suzy" ).when( session ).getName();
     doReturn( session ).when( schedulerService ).getSession();
+    doReturn( true ).when( schedulerService ).canAdminister();
 
     JobScheduleRequest named = getBasicRequest();
     named.getJobParameters().add( new JobScheduleParam( IScheduler.RESERVEDMAPKEY_ACTIONUSER, "pat" ) );
@@ -386,10 +387,9 @@ public class SchedulerServiceTest {
 
     assertEquals( job, resultJob2 );
 
-    verify( schedulerService.scheduler, times( 4 ) ).getJob( nullable( String.class ) );
-    verify( schedulerService.scheduler, times( 2 ) ).triggerNow( nullable( String.class ) );
-    // helix-10.1 (CWBA-742): the owner is checked first, so the policy is asked only for the first run
-    verify( schedulerService.policy, times( 1 ) ).isAllowed( nullable( String.class ) );
+    assertNull( schedulerService.triggerNow( "id" ) );
+    verify( schedulerService.scheduler, times( 1 ) ).getJob( nullable( String.class ) );
+    verify( schedulerService.scheduler, times( 0 ) ).triggerNow( nullable( String.class ) );
   }
 
   @Test
@@ -827,23 +827,21 @@ public class SchedulerServiceTest {
     doReturn( username ).when( mockSession ).getName();
 
     // Test 1
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
-
+    Mockito.lenient().doReturn( true ).when( schedulerService ).isScheduleAllowed();
     JobState testState = schedulerService.getJobState( mockJobRequest );
     assertEquals( JobState.BLOCKED, testState );
 
     // Test 2
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
-
+    Mockito.lenient().doReturn( false ).when( schedulerService ).isScheduleAllowed();
     testState = schedulerService.getJobState( mockJobRequest );
     assertEquals( JobState.BLOCKED, testState );
 
     verify( mockJobRequest, times( 2 ) ).getJobId();
-    verify( schedulerService, times( 1 ) ).getSession();
+    verify( schedulerService, times( 2 ) ).getSession();
     verify( schedulerService, times( 2 ) ).getJob( jobId );
     verify( mockJob, times( 2 ) ).getState();
-    verify( mockJob, times( 1 ) ).getUserName();
-    verify( mockSession, times( 1 ) ).getName();
+    verify( mockJob, times( 2 ) ).getUserName();
+    verify( mockSession, times( 2 ) ).getName();
   }
 
   @Test
@@ -865,7 +863,7 @@ public class SchedulerServiceTest {
     String sessionName = "notUsername";
     doReturn( sessionName ).when( mockSession ).getName();
 
-    doReturn( false ).when( schedulerService ).isScheduleAllowed();
+    Mockito.lenient().doReturn( false ).when( schedulerService ).isScheduleAllowed();
 
     try {
       schedulerService.getJobState( mockJobRequest );

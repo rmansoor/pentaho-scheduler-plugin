@@ -300,7 +300,9 @@ public class SchedulerResource implements ISchedulerResource {
   } )
   public Response triggerNow( JobRequest jobRequest ) {
     try {
-      return buildPlainTextOkResponse( schedulerService.triggerNow( jobRequest.getJobId() ).getState().name() );
+      Job job = schedulerService.triggerNow( jobRequest.getJobId() );
+      // not there, or not the caller's (owner or administrator only)
+      return job == null ? buildStatusResponse( Status.NOT_FOUND ) : buildPlainTextOkResponse( job.getState().name() );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
@@ -967,7 +969,8 @@ public class SchedulerResource implements ISchedulerResource {
   public Response pauseJob( JobRequest jobRequest ) {
     try {
       JobState state = schedulerService.pauseJob( jobRequest.getJobId() );
-      return buildPlainTextOkResponse( state.name() );
+      // not there, or not the caller's (owner or administrator only)
+      return state == null ? buildStatusResponse( Status.NOT_FOUND ) : buildPlainTextOkResponse( state.name() );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
@@ -1014,7 +1017,8 @@ public class SchedulerResource implements ISchedulerResource {
   public Response resumeJob( JobRequest jobRequest ) {
     try {
       JobState state = schedulerService.resumeJob( jobRequest.getJobId() );
-      return buildPlainTextOkResponse( state.name() );
+      // not there, or not the caller's (owner or administrator only)
+      return state == null ? buildStatusResponse( Status.NOT_FOUND ) : buildPlainTextOkResponse( state.name() );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
@@ -1094,7 +1098,8 @@ public class SchedulerResource implements ISchedulerResource {
       if ( schedulerService.removeJob( jobRequest.getJobId() ) ) {
         return buildPlainTextOkResponse( "REMOVED" );
       }
-      return buildPlainTextOkResponse( schedulerService.getJob( jobRequest.getJobId() ).getState().name() );
+      // not there, or not the caller's (owner or administrator only)
+      return buildStatusResponse( Status.NOT_FOUND );
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
