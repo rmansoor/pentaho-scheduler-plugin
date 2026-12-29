@@ -25,6 +25,11 @@ final class RunFailureCodes {
   static final String NOT_FOUND = "NOT_FOUND";
   /** The schedule's owner may no longer read or run it. */
   static final String NOT_ALLOWED = "NOT_ALLOWED";
+  /**
+   * CWDI-532: the run, handed to a worker, waits for an administrator's approval of its file (the platform's
+   * PipelineRunRefused of kind APPROVAL_NEEDED).
+   */
+  static final String APPROVAL_NEEDED = "APPROVAL_NEEDED";
   /** The server running it stopped (the run journal's INTERRUPTED). */
   static final String INTERRUPTED = "INTERRUPTED";
   /** Anything else: the details are in the server log. */
@@ -52,6 +57,9 @@ final class RunFailureCodes {
     }
     if ( deniedIn( error ) ) {
       return NOT_ALLOWED;
+    }
+    if ( APPROVAL_NEEDED.equals( refusedAs( error ) ) ) {
+      return APPROVAL_NEEDED;
     }
     if ( inputFile != null && !inputFile.isBlank() && files != null ) {
       try {
@@ -82,9 +90,29 @@ final class RunFailureCodes {
     return false;
   }
 
+  /**
+   * The kind of a pipeline run's refusal anywhere in the chain, by its type's name and its {@code getKind()}, as
+   * {@link #deniedIn} finds a denial; null when there is none.
+   */
+  static String refusedAs( Throwable error ) {
+    int depth = 0;
+    for ( Throwable t = error; t != null && depth < 20; t = t.getCause(), depth++ ) {
+      if ( t.getClass().getSimpleName().equals( "PipelineRunRefused" ) ) {
+        try {
+          Object kind = t.getClass().getMethod( "getKind" ).invoke( t );
+          return kind instanceof Enum<?> e ? e.name() : null;
+        } catch ( ReflectiveOperationException | RuntimeException e ) {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+
   /** A code read back from the store: one we know, else OTHER. */
   static String known( String code ) {
-    if ( ACTION.equals( code ) || NOT_FOUND.equals( code ) || NOT_ALLOWED.equals( code ) || INTERRUPTED.equals( code ) ) {
+    if ( ACTION.equals( code ) || NOT_FOUND.equals( code ) || NOT_ALLOWED.equals( code ) || INTERRUPTED.equals( code )
+      || APPROVAL_NEEDED.equals( code ) ) {
       return code;
     }
     return OTHER;
