@@ -13,7 +13,7 @@ public class LastFailure implements Serializable {
 
   private long at;
   private String reason;
-  /** CWBA-1023: why as a code (ACTION, NOT_FOUND, NOT_ALLOWED, INTERRUPTED, OTHER); null like {@code reason}. */
+  /** CWBA-1023: why as a code (ACTION, NOT_FOUND, NOT_ALLOWED, INTERRUPTED, APPROVAL_NEEDED, OTHER); null like {@code reason}. */
   private String reasonCode;
 
   public LastFailure() {
