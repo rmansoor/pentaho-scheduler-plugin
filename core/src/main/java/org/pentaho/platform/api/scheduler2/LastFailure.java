@@ -13,6 +13,8 @@ public class LastFailure implements Serializable {
 
   private long at;
   private String reason;
+  /** CWBA-1023: why as a code (ACTION, NOT_FOUND, NOT_ALLOWED, INTERRUPTED, OTHER); null like {@code reason}. */
+  private String reasonCode;
 
   public LastFailure() {
   }
@@ -36,5 +38,13 @@ public class LastFailure implements Serializable {
 
   public void setReason( String reason ) {
     this.reason = reason;
+  }
+
+  public String getReasonCode() {
+    return reasonCode;
+  }
+
+  public void setReasonCode( String reasonCode ) {
+    this.reasonCode = reasonCode;
   }
 }

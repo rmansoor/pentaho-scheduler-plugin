@@ -53,15 +53,22 @@ public class LastRunFailures implements JobListener {
     public final long at;
     /** In plain words, or {@code null} when the action gave none. */
     public final String reason;
+    /** CWBA-1023: {@link RunFailureCodes}; OTHER for a row from before it. */
+    public final String code;
     /** The schedule won't run again (a one-time schedule, now gone). */
     public final boolean once;
     public final String jobName;
     public final String inputFile;
 
     Failure( JobKey job, long at, String reason, boolean once, String jobName, String inputFile ) {
+      this( job, at, reason, null, once, jobName, inputFile );
+    }
+
+    Failure( JobKey job, long at, String reason, String code, boolean once, String jobName, String inputFile ) {
       this.job = job;
       this.at = at;
       this.reason = reason;
+      this.code = reason != null ? RunFailureCodes.ACTION : RunFailureCodes.known( code );
       this.once = once;
       this.jobName = jobName;
       this.inputFile = inputFile;
@@ -73,6 +80,7 @@ public class LastRunFailures implements JobListener {
   private final String schedName;
   private final LongSupplier clock;
   private volatile boolean tableChecked;
+  private volatile boolean columnsChecked;
 
   /**
    * CWBA-1013: on a retry of a failed run ({@link PerPersonRuns#RETRY_OF} set), whether the schedule it retries won't run
@@ -117,6 +125,7 @@ public class LastRunFailures implements JobListener {
         Object reason = context.get( REASON );
         failed( job, context.getFireTime() == null ? clock.getAsLong() : context.getFireTime().getTime(),
           reason instanceof String ? (String) reason : null,
+          context.get( RunFailureCodes.KEY ) instanceof String ? (String) context.get( RunFailureCodes.KEY ) : null,
           original == null ? wontRunAgain( context ) : retriesOnce( context ),
           nameOf( job ), inputFileOf( context ) );
       }
@@ -183,29 +192,39 @@ public class LastRunFailures implements JobListener {
   }
 
   void failed( JobKey job, long at, String reason, boolean once, String jobName, String inputFile ) throws SQLException {
+    failed( job, at, reason, null, once, jobName, inputFile );
+  }
+
+  void failed( JobKey job, long at, String reason, String code, boolean once, String jobName, String inputFile )
+    throws SQLException {
     try ( Connection c = open() ) {
-      String cleaned = FailureReasons.clean( reason );
+      String cleaned = cut( FailureReasons.clean( reason ), LONGEST_REASON );
+      // CWBA-1023: the action's sentence, else what the server could tell
+      String coded = cleaned != null ? RunFailureCodes.ACTION
+        : code == null || RunFailureCodes.ACTION.equals( code ) ? RunFailureCodes.OTHER : RunFailureCodes.known( code );
       try ( PreparedStatement s = c.prepareStatement( "UPDATE " + table() + " SET FAILED_AT = ?, REASON = ?, ONCE = ?,"
-        + " JOB_TITLE = ?, INPUT_FILE = ? WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ?" ) ) {
+        + " JOB_TITLE = ?, INPUT_FILE = ?, REASON_CODE = ? WHERE SCHED_NAME = ? AND JOB_NAME = ? AND JOB_GROUP = ?" ) ) {
         s.setLong( 1, at );
-        s.setString( 2, cut( cleaned, LONGEST_REASON ) );
+        s.setString( 2, cleaned );
         s.setInt( 3, once ? 1 : 0 );
         s.setString( 4, cut( jobName, LONGEST_NAME ) );
         s.setString( 5, cut( inputFile, LONGEST_PATH ) );
-        s.setString( 6, schedName );
-        s.setString( 7, job.getName() );
-        s.setString( 8, job.getGroup() );
+        s.setString( 6, coded );
+        s.setString( 7, schedName );
+        s.setString( 8, job.getName() );
+        s.setString( 9, job.getGroup() );
         if ( s.executeUpdate() == 0 ) {
           try ( PreparedStatement i = c.prepareStatement( "INSERT INTO " + table() + " (SCHED_NAME, JOB_NAME, JOB_GROUP,"
-            + " FAILED_AT, REASON, ONCE, JOB_TITLE, INPUT_FILE) VALUES (?, ?, ?, ?, ?, ?, ?, ?)" ) ) {
+            + " FAILED_AT, REASON, ONCE, JOB_TITLE, INPUT_FILE, REASON_CODE) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)" ) ) {
             i.setString( 1, schedName );
             i.setString( 2, job.getName() );
             i.setString( 3, job.getGroup() );
             i.setLong( 4, at );
-            i.setString( 5, cut( cleaned, LONGEST_REASON ) );
+            i.setString( 5, cleaned );
             i.setInt( 6, once ? 1 : 0 );
             i.setString( 7, cut( jobName, LONGEST_NAME ) );
             i.setString( 8, cut( inputFile, LONGEST_PATH ) );
+            i.setString( 9, coded );
             i.executeUpdate();
           }
         }
@@ -252,13 +271,17 @@ public class LastRunFailures implements JobListener {
       if ( !tableExists( c ) ) {
         return out;
       }
+      if ( !columnsChecked ) {
+        c.setAutoCommit( true );
+        ensureColumns( c );
+      }
       try ( PreparedStatement s = c.prepareStatement( "SELECT JOB_NAME, JOB_GROUP, FAILED_AT, REASON, ONCE, JOB_TITLE,"
-        + " INPUT_FILE FROM " + table() + " WHERE SCHED_NAME = ?" + where ) ) {
+        + " INPUT_FILE, REASON_CODE FROM " + table() + " WHERE SCHED_NAME = ?" + where ) ) {
         s.setString( 1, schedName );
         try ( ResultSet r = s.executeQuery() ) {
           while ( r.next() ) {
             out.add( new Failure( new JobKey( r.getString( 1 ), r.getString( 2 ) ), r.getLong( 3 ), r.getString( 4 ),
-              r.getInt( 5 ) == 1, r.getString( 6 ), r.getString( 7 ) ) );
+              r.getString( 8 ), r.getInt( 5 ) == 1, r.getString( 6 ), r.getString( 7 ) ) );
           }
         }
       }
@@ -279,6 +302,9 @@ public class LastRunFailures implements JobListener {
         ensureTable( c );
         tableChecked = true;
       }
+      if ( !columnsChecked ) {
+        ensureColumns( c );
+      }
       return c;
     } catch ( SQLException e ) {
       c.close();
@@ -290,6 +316,12 @@ public class LastRunFailures implements JobListener {
     return prefix + "HELIX_LAST_FAILURE";
   }
 
+  /** CWBA-1023: the code column, on a table an older version made. */
+  private void ensureColumns( Connection c ) throws SQLException {
+    TableColumns.ensure( c, table(), "REASON_CODE", "VARCHAR(" + RunFailureCodes.LONGEST + ")" );
+    columnsChecked = true;
+  }
+
   private void ensureTable( Connection c ) throws SQLException {
     if ( tableExists( c ) ) {
       return;
@@ -298,7 +330,7 @@ public class LastRunFailures implements JobListener {
       s.execute( "CREATE TABLE " + table() + " (SCHED_NAME VARCHAR(120) NOT NULL, JOB_NAME VARCHAR(200) NOT NULL,"
         + " JOB_GROUP VARCHAR(200) NOT NULL, FAILED_AT NUMERIC(19, 0) NOT NULL, REASON VARCHAR(" + LONGEST_REASON + "),"
         + " ONCE SMALLINT NOT NULL, JOB_TITLE VARCHAR(" + LONGEST_NAME + "), INPUT_FILE VARCHAR(" + LONGEST_PATH + "),"
-        + " PRIMARY KEY (SCHED_NAME, JOB_NAME, JOB_GROUP))" );
+        + " REASON_CODE VARCHAR(" + RunFailureCodes.LONGEST + "), PRIMARY KEY (SCHED_NAME, JOB_NAME, JOB_GROUP))" );
     } catch ( SQLException e ) {
       // another server may have made it at the same moment
       if ( !tableExists( c ) ) {

@@ -25,6 +25,13 @@
       <artifactId>h2</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- CWBA-1023: RunReasonsTest on a real PostgreSQL when CI gives one (HELIX_TEST_PG_URL) -->
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <version>42.7.4</version>
+      <scope>test</scope>
+    </dependency>
     <!-- CWBA-613: reading a copy of a server's own schedule store (HSQLDB) in RealStoreConversionCheck -->
     <dependency>
       <groupId>org.hsqldb</groupId>
