@@ -91,22 +91,7 @@ public class SharedStoreStatus {
     }
     if ( journal != null ) {
       for ( RunJournal.Run r : journal.list( job, max ) ) {
-        Map<String, Object> e = new LinkedHashMap<>();
-        e.put( "at", r.due.getTime() );
-        if ( RunJournal.INTERRUPTED.equals( r.state ) ) {
-          e.put( "kind", INTERRUPTED );
-          e.put( "server", r.server );
-          e.put( "detail", null );
-        } else if ( r.interruptedOn != null ) {
-          e.put( "kind", RECOVERED );
-          e.put( "server", r.server );
-          e.put( "detail", r.interruptedOn );
-        } else {
-          e.put( "kind", RAN );
-          e.put( "server", r.server );
-          e.put( "detail", r.state );
-        }
-        events.add( e );
+        events.add( event( r ) );
       }
       events.sort( ( a, b ) -> Long.compare( (Long) b.get( "at" ), (Long) a.get( "at" ) ) );
       if ( events.size() > max ) {
@@ -115,7 +100,46 @@ public class SharedStoreStatus {
     }
     Map<String, Object> out = new LinkedHashMap<>();
     out.put( "events", events );
+    out.put( "skippedRecorded", true );
     return out;
+  }
+
+  /**
+   * CWBA-1012: a single server's history: the runs its journal recorded, as {@link #events}. It records no skipped
+   * or missed due times ({@code skippedRecorded: false}); that needs the scheduler cluster.
+   */
+  public static Map<String, Object> runEvents( RunJournal journal, JobKey job, int limit ) throws SQLException {
+    int max = Math.max( 1, Math.min( limit, 500 ) );
+    List<Map<String, Object>> events = new ArrayList<>();
+    if ( journal != null ) {
+      for ( RunJournal.Run r : journal.list( job, max ) ) {
+        events.add( event( r ) );
+      }
+      events.sort( ( a, b ) -> Long.compare( (Long) b.get( "at" ), (Long) a.get( "at" ) ) );
+    }
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put( "events", events );
+    out.put( "skippedRecorded", false );
+    return out;
+  }
+
+  private static Map<String, Object> event( RunJournal.Run r ) {
+    Map<String, Object> e = new LinkedHashMap<>();
+    e.put( "at", r.due.getTime() );
+    if ( RunJournal.INTERRUPTED.equals( r.state ) ) {
+      e.put( "kind", INTERRUPTED );
+      e.put( "server", r.server );
+      e.put( "detail", null );
+    } else if ( r.interruptedOn != null ) {
+      e.put( "kind", RECOVERED );
+      e.put( "server", r.server );
+      e.put( "detail", r.interruptedOn );
+    } else {
+      e.put( "kind", RAN );
+      e.put( "server", r.server );
+      e.put( "detail", r.state );
+    }
+    return e;
   }
 
   /** Each schedule's latest skipped due time as {@code {kind, at}}, by job. */
