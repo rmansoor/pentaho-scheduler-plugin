@@ -37,7 +37,9 @@
     <mockito-core.version>5.14.2</mockito-core.version>
     <pentaho-scheduler-plugin.version>10.1.0.0-SNAPSHOT</pentaho-scheduler-plugin.version>
     <com.github.spotbugs.annotations.version>4.2.3</com.github.spotbugs.annotations.version>
-    <platform.version>10.1.0.0-SNAPSHOT</platform.version>
+    <!-- our platform helix-10.1 and metadata builds, published to the helix-10.1 dependency registry -->
+    <platform.version>10.1.0.0-helix2</platform.version>
+    <pentaho-metadata.version>10.1.0.0-helix1</pentaho-metadata.version>
   </properties>
 
   <dependencyManagement>

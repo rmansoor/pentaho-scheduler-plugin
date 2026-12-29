@@ -120,19 +120,13 @@
     <dependency>
       <groupId>pentaho</groupId>
       <artifactId>pentaho-platform-api</artifactId>
-      <version>${project.version}</version>
+      <version>${platform.version}</version>
       <scope>compile</scope>
     </dependency>
     <dependency>
       <groupId>pentaho</groupId>
       <artifactId>pentaho-platform-core</artifactId>
-      <version>${project.version}</version>
-      <scope>compile</scope>
-    </dependency>
-    <dependency>
-      <groupId>pentaho</groupId>
-      <artifactId>pentaho-versionchecker</artifactId>
-      <version>${project.version}</version>
+      <version>${platform.version}</version>
       <scope>compile</scope>
     </dependency>
     <dependency>
@@ -148,7 +142,7 @@
     <dependency>
       <groupId>org.pentaho</groupId>
       <artifactId>pentaho-metadata</artifactId>
-      <version>${project.version}</version>
+      <version>${pentaho-metadata.version}</version>
       <scope>test</scope>
     </dependency>
     <dependency>
@@ -191,7 +185,7 @@
     <dependency>
       <groupId>pentaho</groupId>
       <artifactId>pentaho-platform-core</artifactId>
-      <version>${project.version}</version>
+      <version>${platform.version}</version>
       <classifier>tests</classifier>
       <scope>test</scope>
       <exclusions>
