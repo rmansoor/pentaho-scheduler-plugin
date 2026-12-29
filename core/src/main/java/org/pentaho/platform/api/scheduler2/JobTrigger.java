@@ -23,7 +23,9 @@ package org.pentaho.platform.api.scheduler2;
 import java.io.Serializable;
 import java.util.Date;
 
+import com.crosswalkdata.scheduler.rest.IsoOrEpochDateAdapter;
 import jakarta.xml.bind.annotation.XmlSeeAlso;
+import jakarta.xml.bind.annotation.adapters.XmlJavaTypeAdapter;
 
 /**
  * The marker superclass for the various types of job triggers.
@@ -63,6 +65,7 @@ public abstract class JobTrigger implements Serializable, IJobTrigger {
   }
 
   @Override
+  @XmlJavaTypeAdapter( IsoOrEpochDateAdapter.class )
   public Date getStartTime() {
     return startTime;
   }
@@ -73,6 +76,7 @@ public abstract class JobTrigger implements Serializable, IJobTrigger {
   }
 
   @Override
+  @XmlJavaTypeAdapter( IsoOrEpochDateAdapter.class )
   public Date getEndTime() {
     return endTime;
   }
