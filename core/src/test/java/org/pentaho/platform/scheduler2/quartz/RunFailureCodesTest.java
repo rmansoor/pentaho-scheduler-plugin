@@ -47,6 +47,31 @@ public class RunFailureCodesTest {
     assertEquals( RunFailureCodes.NOT_FOUND, RunFailureCodes.of( "jdbc:h2:mem:x failed", null, "/a", "suzy", files( false, true ) ) );
   }
 
+  /** The platform's refusal of a pipeline run, matched by name as in the plugins (CWDI-532). */
+  static class PipelineRunRefused extends Exception {
+    enum Kind { NOT_ALLOWED, APPROVAL_NEEDED }
+
+    private final Kind kind;
+
+    PipelineRunRefused( Kind kind ) {
+      super( "refused" );
+      this.kind = kind;
+    }
+
+    public Kind getKind() {
+      return kind;
+    }
+  }
+
+  @Test
+  public void aRunWaitingForAnApprovalSaysSo() {
+    Exception wrapped = new IllegalStateException( "outer", new PipelineRunRefused( PipelineRunRefused.Kind.APPROVAL_NEEDED ) );
+    assertEquals( RunFailureCodes.APPROVAL_NEEDED, RunFailureCodes.of( null, wrapped, "/a.ktr", "suzy", files( true, true ) ) );
+    assertEquals( RunFailureCodes.OTHER, RunFailureCodes.of( null, new PipelineRunRefused( PipelineRunRefused.Kind.NOT_ALLOWED ), "/a.ktr",
+      "suzy", files( true, true ) ) );
+    assertEquals( RunFailureCodes.APPROVAL_NEEDED, RunFailureCodes.known( "APPROVAL_NEEDED" ) );
+  }
+
   @Test
   public void anAccessDenialAnywhereInTheChain() {
     Exception wrapped = new IllegalStateException( "outer", new AccessDeniedException( "no" ) );
