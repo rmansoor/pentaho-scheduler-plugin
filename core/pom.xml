@@ -252,14 +252,6 @@
       <version>${jersey.version}</version>
       <scope>test</scope>
     </dependency>
-    <!-- helix-10.1: PentahoSystemReadyListenerTest tests a platform 10.1 class, which is still on javax.servlet
-         until the platform moves to Jakarta (CWBA-906 follow-ups) -->
-    <dependency>
-      <groupId>javax.servlet</groupId>
-      <artifactId>javax.servlet-api</artifactId>
-      <version>4.0.1</version>
-      <scope>test</scope>
-    </dependency>
 <!-- DO NOT include "org.hamcrest:hamcrest-core:1.3" for test class BlockStatusProxyTest, hamcrest-core is a transitive dependency -->
     <dependency>
       <groupId>org.codehaus.enunciate</groupId>
