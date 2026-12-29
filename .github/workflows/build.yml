@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 CrossWalk Data
+# SPDX-License-Identifier: LicenseRef-CrossWalk-Proprietary
+# Builds the scheduler plugin's core module (and the modules it needs) and runs its unit tests, on JDK 17 and 21.
+# Dependencies come from Maven Central and our dependency registry only (.github/ci/settings.xml). The GWT module (ui)
+# and the assembly are not built: they need GWT artifacts that neither Central nor the registry holds.
+name: build
+
+on:
+  pull_request:
+    branches: [ helix-10.1, 'helix-10.1-*' ]   # also pull requests stacked on another helix-10.1 branch
+  push:
+    branches: [ helix-10.1 ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        jdk: [ '17', '21' ]
+    name: JDK ${{ matrix.jdk }}
+    env:
+      HELIX_DEPS_TOKEN: ${{ secrets.HELIX_DEPS_TOKEN }}
+    steps:
+      - name: Registry token present
+        run: |
+          if [ -z "$HELIX_DEPS_TOKEN" ]; then
+            echo "::error::Secret HELIX_DEPS_TOKEN is not set. It must be a personal access token (classic) with read:packages, so this job can read the helix-10.1 dependency registry (crosswalk-helix/helix-10.1-deps). Ask a maintainer to add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.jdk }}
+          cache: maven
+      - name: Registry authentication
+        # One fixed-version artifact from the registry, fetched outside the project, so a wrong or expired token fails
+        # here in seconds and a failure of Maven Central or the network is not mistaken for one.
+        working-directory: ${{ runner.temp }}
+        run: |
+          if ! mvn -B -q -s "$GITHUB_WORKSPACE/.github/ci/settings.xml" \
+               org.apache.maven.plugins:maven-dependency-plugin:3.6.1:get \
+               -Dartifact=org.pentaho:pentaho-encryption-support:10.1.0.0-helix1 -Dtransitive=false > auth.log 2>&1; then
+            tail -n 25 auth.log
+            echo "::error::Could not read the helix-10.1 dependency registry. If the log above shows 401 or 403, check that HELIX_DEPS_TOKEN is a personal access token (classic) with read:packages and has not expired; otherwise Maven Central or the network failed, and a rerun may pass."
+            exit 1
+          fi
+          echo "registry authentication OK"
+      - name: Build and test
+        run: mvn -B -s .github/ci/settings.xml -Djacoco.skip=true -pl core -am install
+      - name: Registry jars match their pins
+        run: python3 .github/ci/check-registry-pins.py .github/ci/registry-pins.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: surefire-reports-jdk${{ matrix.jdk }}
+          path: '**/target/surefire-reports/*.txt'
+          retention-days: 30
