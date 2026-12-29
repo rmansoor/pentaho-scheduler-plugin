@@ -365,6 +365,8 @@ public class SchedulerServiceTest {
 
     JobRequest jobRequest = mock( JobRequest.class );
     Job job = mock( Job.class );
+    // a schedule id: no id names no schedule, and nothing runs
+    doReturn( "id" ).when( jobRequest ).getJobId();
 
     doReturn( job ).when( schedulerService.scheduler ).getJob( nullable( String.class ) );
     doReturn( true ).when( schedulerService.policy ).isAllowed( nullable( String.class ) );
@@ -387,9 +389,10 @@ public class SchedulerServiceTest {
 
     assertEquals( job, resultJob2 );
 
-    assertNull( schedulerService.triggerNow( "id" ) );
-    verify( schedulerService.scheduler, times( 1 ) ).getJob( nullable( String.class ) );
-    verify( schedulerService.scheduler, times( 0 ) ).triggerNow( nullable( String.class ) );
+    verify( schedulerService.scheduler, times( 4 ) ).getJob( nullable( String.class ) );
+    verify( schedulerService.scheduler, times( 2 ) ).triggerNow( nullable( String.class ) );
+    // helix-10.1 (CWBA-742): the owner is checked first, so the policy is asked only for the first run
+    verify( schedulerService.policy, times( 1 ) ).isAllowed( nullable( String.class ) );
   }
 
   @Test
@@ -620,7 +623,7 @@ public class SchedulerServiceTest {
   public void testPauseJob() throws SchedulerException {
     Job job = mock( Job.class );
     doReturn( job ).when( schedulerService ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( true ).when( schedulerService ).canAdminister();
     doNothing().when( schedulerService.scheduler ).pauseJob( nullable( String.class ) );
     schedulerService.pauseJob( "job-id" );
   }
@@ -629,7 +632,7 @@ public class SchedulerServiceTest {
   public void testPauseJobException() throws SchedulerException {
     Job job = mock( Job.class );
     doReturn( job ).when( schedulerService ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( true ).when( schedulerService ).canAdminister();
     doThrow( new SchedulerException( "pause-exception" ) ).when( schedulerService.scheduler ).pauseJob( nullable( String.class ) );
     try {
       schedulerService.pauseJob( "job-id" );
@@ -642,7 +645,7 @@ public class SchedulerServiceTest {
   public void testResumeJob() throws SchedulerException {
     Job job = mock( Job.class );
     doReturn( job ).when( schedulerService ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( true ).when( schedulerService ).canAdminister();
     doNothing().when( schedulerService.scheduler ).resumeJob( nullable( String.class ) );
     schedulerService.resumeJob( "job-id" );
   }
@@ -651,7 +654,7 @@ public class SchedulerServiceTest {
   public void testResumeJobException() throws SchedulerException {
     Job job = mock( Job.class );
     doReturn( job ).when( schedulerService ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( true ).when( schedulerService ).canAdminister();
     doThrow( new SchedulerException( "pause-exception" ) ).when( schedulerService.scheduler ).resumeJob( nullable( String.class ) );
     try {
       schedulerService.resumeJob( "job-id" );
@@ -664,7 +667,7 @@ public class SchedulerServiceTest {
   public void testRemoveJob() throws SchedulerException {
     Job job = mock( Job.class );
     doReturn( job ).when( schedulerService ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( true ).when( schedulerService ).canAdminister();
     doNothing().when( schedulerService.scheduler ).removeJob( nullable( String.class ) );
     schedulerService.removeJob( "job-id" );
   }
@@ -673,7 +676,7 @@ public class SchedulerServiceTest {
   public void testRemoveJobException() throws SchedulerException {
     Job job = mock( Job.class );
     doReturn( job ).when( schedulerService ).getJob( nullable( String.class ) );
-    doReturn( true ).when( schedulerService ).isScheduleAllowed();
+    doReturn( true ).when( schedulerService ).canAdminister();
     doThrow( new SchedulerException( "pause-exception" ) ).when( schedulerService.scheduler ).removeJob( nullable( String.class ) );
     try {
       schedulerService.removeJob( "job-id" );

@@ -308,9 +308,9 @@ public class SchedulerService implements ISchedulerServicePlugin {
 
     if ( job != null ) {
       getScheduler().triggerNow( jobId );
+      // udpate job state
+      job = (Job) getScheduler().getJob( jobId );
     }
-    // udpate job state
-    job = (Job) getScheduler().getJob( jobId );
 
     return job;
   }
