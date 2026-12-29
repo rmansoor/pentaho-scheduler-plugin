@@ -153,4 +153,17 @@ public class SchedulerUiUtilTest {
 
     return result;
   }
+
+  @Test
+  public void resourceHtmlIsTextWithBreakHints() {
+    assertEquals( "", SchedulerUiUtil.resourceHtml( null ) );
+    assertEquals( "/<wbr/>home/<wbr/>suzy/<wbr/>Sales", SchedulerUiUtil.resourceHtml( "/home/suzy/Sales.prpt" ) );
+    assertEquals( "/<wbr/>home/<wbr/>&lt;b&gt;x&lt;/<wbr/>b&gt;/<wbr/>a", SchedulerUiUtil.resourceHtml( "/home/<b>x</b>/a.prpt" ) );
+  }
+
+  @Test
+  public void htmlTextEscapes() {
+    assertEquals( "", SchedulerUiUtil.htmlText( null ) );
+    assertEquals( "Daily &amp; &lt;weekly&gt;", SchedulerUiUtil.htmlText( "Daily & <weekly>" ) );
+  }
 }
