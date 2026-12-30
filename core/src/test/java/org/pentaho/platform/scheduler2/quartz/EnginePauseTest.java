@@ -213,4 +213,100 @@ public class EnginePauseTest {
     when( context.getScheduledFireTime() ).thenReturn( new Date( due ) );
     return context;
   }
+
+  // CWBA-1130: an owner who lacks a plugin permission needed to run the file
+
+  private final java.util.Map<String, String> lacking = new java.util.HashMap<>(); // owner -> permission
+
+  private EnginePause withPermissions() {
+    return new EnginePause( installed::contains, now::get, ( owner, file ) ->
+      file.endsWith( ".ktr" ) && lacking.containsKey( owner )
+        ? java.util.Optional.of( new com.crosswalkdata.platform.api.permissions.IPluginAccess.Missing(
+          lacking.get( owner ), "Run pipelines", "studio-pipelines" ) )
+        : java.util.Optional.empty() );
+  }
+
+  private JobKey owned( String name, String owner, String file ) throws Exception {
+    JobDetail job = JobBuilder.newJob( NoOp.class ).withIdentity( name, owner )
+      .usingJobData( ActionUtil.QUARTZ_STREAMPROVIDER_INPUT_FILE, file )
+      .usingJobData( ActionUtil.QUARTZ_ACTIONUSER, owner ).storeDurably().build();
+    quartz.scheduleJob( job, TriggerBuilder.newTrigger().withIdentity( name, owner ).forJob( job )
+      .startAt( new Date( T0 - 24 * HOUR ) ).withSchedule( SimpleScheduleBuilder.repeatHourlyForever() ).build() );
+    return job.getKey();
+  }
+
+  @Test
+  public void anOwnerWhoLacksThePermissionHasTheSchedulePausedWithTheReasonUntilTheyHoldIt() throws Exception {
+    EnginePause pause = withPermissions();
+    JobKey pats = owned( "Load", "pat", "/public/load.ktr" );
+    JobKey suzys = owned( "Load2", "suzy", "/public/load.ktr" );
+    JobKey report = owned( "Sales", "pat", "/public/Sales.prpt" );
+    lacking.put( "pat", "pipelines.run" );
+
+    assertEquals( 1, pause.reconcile( quartz ).paused );
+    assertEquals( Trigger.TriggerState.PAUSED, state( pats ) );
+    assertEquals( "pipelines.run", data( pats ).getString( EnginePause.PAUSED_FOR_PERMISSION ) );
+    assertEquals( "Run pipelines", data( pats ).getString( EnginePause.PAUSED_FOR_PERMISSION_NAME ) );
+    assertFalse( data( pats ).containsKey( EnginePause.PAUSED_FOR ) );
+    assertEquals( "another owner's schedule runs on", Trigger.TriggerState.NORMAL, state( suzys ) );
+    assertEquals( "a file nothing guards runs on", Trigger.TriggerState.NORMAL, state( report ) );
+    assertEquals( "checking again changes nothing", 0, pause.reconcile( quartz ).paused );
+    assertTrue( "never deleted", quartz.checkExists( pats ) );
+
+    now.set( T0 + 2 * HOUR + 60_000 );
+    lacking.remove( "pat" );
+    assertEquals( 1, pause.reconcile( quartz ).resumed );
+    assertEquals( Trigger.TriggerState.NORMAL, state( pats ) );
+    assertFalse( data( pats ).containsKey( EnginePause.PAUSED_FOR_PERMISSION ) );
+    assertFalse( data( pats ).containsKey( EnginePause.PAUSED_FOR_PERMISSION_NAME ) );
+    assertEquals( "2", data( pats ).getString( EnginePause.MISSED_RUNS ) );
+  }
+
+  @Test
+  public void aScheduleAPersonPausedIsLeftAlone() throws Exception {
+    EnginePause pause = withPermissions();
+    JobKey pats = owned( "Load", "pat", "/public/load.ktr" );
+    quartz.pauseJob( pats );
+    lacking.put( "pat", "pipelines.run" );
+    assertEquals( 0, pause.reconcile( quartz ).paused );
+    assertFalse( data( pats ).containsKey( EnginePause.PAUSED_FOR_PERMISSION ) );
+  }
+
+  @Test
+  public void aRunOfAnOwnerWhoJustLostThePermissionPausesInstead() throws Exception {
+    EnginePause pause = withPermissions();
+    JobKey pats = owned( "Load", "pat", "/public/load.ktr" );
+    assertFalse( pause.vetoJobExecution( null, context( pats, T0 ) ) );
+    lacking.put( "pat", "pipelines.run" );
+    assertTrue( pause.vetoJobExecution( null, context( pats, T0 ) ) );
+    assertEquals( Trigger.TriggerState.PAUSED, state( pats ) );
+    assertEquals( "pipelines.run", data( pats ).getString( EnginePause.PAUSED_FOR_PERMISSION ) );
+  }
+
+  @Test
+  public void anEngineThatComesBackWhileThePermissionIsStillMissingKeepsThePauseForThePermission() throws Exception {
+    EnginePause pause = withPermissions();
+    JobKey pats = owned( "Load", "pat", "/public/load.ktr" );
+    installed.remove( Engine.PIPELINES );
+    pause.reconcile( quartz );
+    assertEquals( "pipelines", data( pats ).getString( EnginePause.PAUSED_FOR ) );
+
+    lacking.put( "pat", "pipelines.run" );
+    installed.add( Engine.PIPELINES );
+    assertEquals( 0, pause.reconcile( quartz ).resumed );
+    assertEquals( Trigger.TriggerState.PAUSED, state( pats ) );
+    assertFalse( data( pats ).containsKey( EnginePause.PAUSED_FOR ) );
+    assertEquals( "pipelines.run", data( pats ).getString( EnginePause.PAUSED_FOR_PERMISSION ) );
+  }
+
+  @Test
+  public void aCheckThatFailsPausesNothing() throws Exception {
+    EnginePause pause = new EnginePause( installed::contains, now::get, ( owner, file ) -> {
+      throw new IllegalStateException( "no role service" );
+    } );
+    JobKey pats = owned( "Load", "pat", "/public/load.ktr" );
+    assertEquals( 0, pause.reconcile( quartz ).paused );
+    assertFalse( pause.vetoJobExecution( null, context( pats, T0 ) ) );
+    assertEquals( Trigger.TriggerState.NORMAL, state( pats ) );
+  }
 }
