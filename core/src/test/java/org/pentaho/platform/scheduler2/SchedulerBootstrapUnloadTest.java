@@ -32,6 +32,8 @@ public class SchedulerBootstrapUnloadTest {
   @After
   public void tearDown() {
     PentahoSystem.clearObjectFactory();
+    // the session of this thread would show in the MDC context other tests expect to be empty
+    PentahoSessionHolder.removeSession();
   }
 
   @Test
