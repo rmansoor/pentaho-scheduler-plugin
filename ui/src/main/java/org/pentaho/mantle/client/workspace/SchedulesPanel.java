@@ -488,13 +488,7 @@ public class SchedulesPanel extends SimplePanel {
     HtmlColumn<JsJob> resourceColumn = new HtmlColumn<JsJob>() {
       @Override
       public String getStringValue( JsJob job ) {
-        String fullName = job.getInputFilePath();
-        if ( null == fullName || fullName.isEmpty() ) {
-          return "";
-        }
-        int lastDotIndex = fullName.lastIndexOf( "." );
-        String name = ( lastDotIndex > 0 ) ? fullName.substring( 0, lastDotIndex ) : fullName;
-        return name.replace( "/", "/<wbr/>" );
+        return SchedulerUiUtil.resourceHtml( job.getInputFilePath() );
       }
     };
     resourceColumn.setSortable( true );
@@ -1350,10 +1344,12 @@ public class SchedulesPanel extends SimplePanel {
         }
 
         private String getErrorMessage( JsJob job, String state ) {
-          String errorMessage = Messages.getString( "bulkDeletePermissionDeniedError", job.getJobName() );
+          // the schedule's name is text; the messages are joined with <br/> and shown as HTML
+          String name = SchedulerUiUtil.htmlText( job.getJobName() );
+          String errorMessage = Messages.getString( "bulkDeletePermissionDeniedError", name );
 
           if ( JOB_STATE_UNKNOWN_ERROR.equals( state ) ) {
-            errorMessage = Messages.getString( "bulkDeleteUnknownError", job.getJobName() );
+            errorMessage = Messages.getString( "bulkDeleteUnknownError", name );
           }
           return errorMessage;
         }

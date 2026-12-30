@@ -17,6 +17,7 @@ import com.google.gwt.core.client.JsArray;
 import com.google.gwt.json.client.JSONArray;
 import com.google.gwt.json.client.JSONObject;
 import com.google.gwt.json.client.JSONValue;
+import com.google.gwt.safehtml.shared.SafeHtmlUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -128,5 +129,23 @@ public class SchedulerUiUtil {
     } catch ( Exception e ) {
       throw new IllegalArgumentException( "Invalid JSONValue param." );
     }
+  }
+
+  /**
+   * A schedule's file path, as HTML for the Resource column: without its extension, escaped (a home folder carries its
+   * user's name), with line-break hints after each "/".
+   */
+  public static String resourceHtml( String fullName ) {
+    if ( fullName == null || fullName.isEmpty() ) {
+      return "";
+    }
+    int lastDotIndex = fullName.lastIndexOf( "." );
+    String name = ( lastDotIndex > 0 ) ? fullName.substring( 0, lastDotIndex ) : fullName;
+    return SafeHtmlUtils.htmlEscape( name ).replace( "/", "/<wbr/>" );
+  }
+
+  /** Text, such as a schedule's name, for a message shown as HTML. */
+  public static String htmlText( String text ) {
+    return text == null ? "" : SafeHtmlUtils.htmlEscape( text );
   }
 }
