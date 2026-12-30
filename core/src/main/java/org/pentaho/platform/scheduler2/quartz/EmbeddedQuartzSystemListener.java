@@ -231,6 +231,7 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
           logger.debug( "System has properly initialized. Starting the scheduler now" );
         }
         watchFailedRuns( scheduler );
+        watchEngines( scheduler );
         startRunQueue( scheduler );
         if ( clockCheck == null ) {
           if ( !RunSchedulesSwitch.runsSchedules( quartzPropsUsed, System.getProperties() ) ) {
@@ -496,6 +497,43 @@ public class EmbeddedQuartzSystemListener implements IPluginLifecycleListener {
       scheduler.setRunJournal( runJournal );
     } catch ( org.quartz.SchedulerException | RuntimeException e ) {
       logger.warn( "Schedule runs won't be shown in their History: " + e.getMessage() );
+    }
+  }
+
+  /**
+   * CWBA-1032: schedules of a missing engine plugin are paused, not failing, and resume when it is back. Checked now,
+   * when every plugin has loaded and before the scheduler starts, again whenever the plugins are loaded again, and
+   * before each run. CWBA-1130: the same for an owner who lacks a plugin permission, also checked every few minutes.
+   */
+  /** CWBA-1130: how often schedules are checked for owners who lost a plugin permission. */
+  static final long PERMISSION_CHECK_MINUTES = 5;
+
+  private void watchEngines( QuartzScheduler scheduler ) {
+    try {
+      EnginePause engines = EnginePause.onThisServer();
+      org.quartz.Scheduler quartz = scheduler.getQuartzScheduler();
+      quartz.getListenerManager().addTriggerListener( engines );
+      engines.reconcile( quartz );
+      org.pentaho.platform.api.engine.IPluginManager plugins =
+        PentahoSystem.get( org.pentaho.platform.api.engine.IPluginManager.class );
+      if ( plugins != null ) {
+        plugins.addPluginManagerListener( () -> engines.reconcile( quartz ) );
+      }
+      // CWBA-1130: an owner's permissions change on the Roles screen too: checked again every few minutes, as system
+      java.util.concurrent.ScheduledExecutorService every = java.util.concurrent.Executors.newSingleThreadScheduledExecutor( r -> {
+        Thread t = new Thread( r, "helix-schedule-permissions" );
+        t.setDaemon( true );
+        return t;
+      } );
+      every.scheduleWithFixedDelay( () -> {
+        try {
+          org.pentaho.platform.engine.security.SecurityHelper.getInstance().runAsSystem( () -> engines.reconcile( quartz ) );
+        } catch ( Exception e ) {
+          logger.warn( "Couldn't check schedules for missing permissions: " + e.getMessage() );
+        }
+      }, PERMISSION_CHECK_MINUTES, PERMISSION_CHECK_MINUTES, java.util.concurrent.TimeUnit.MINUTES );
+    } catch ( org.quartz.SchedulerException | RuntimeException e ) {
+      logger.warn( "Schedules of missing engine plugins won't be paused: " + e.getMessage() );
     }
   }
 
