@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 CrossWalk Data
+     SPDX-License-Identifier: LicenseRef-CrossWalk-Proprietary -->
+<beans xmlns="http://www.springframework.org/schema/beans"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xmlns:util="http://www.springframework.org/schema/util"
+       xmlns:context="http://www.springframework.org/schema/context"
+       xmlns:pen="http://www.pentaho.com/schema/pentaho-system"
+       xsi:schemaLocation="http://www.springframework.org/schema/beans http://www.springframework.org/schema/beans/spring-beans-4.3.xsd
+                           http://www.springframework.org/schema/util http://www.springframework.org/schema/util/spring-util-4.3.xsd
+                           http://www.springframework.org/schema/context http://www.springframework.org/schema/context/spring-context-4.3.xsd
+                           http://www.pentaho.com/schema/pentaho-system http://www.pentaho.com/schema/pentaho-system.xsd"
+       default-lazy-init="true">
+
+  <context:annotation-config/>
+
+  <bean id="api" class="org.pentaho.platform.web.servlet.JAXRSPluginServlet"/>
+
+  <bean class="org.pentaho.platform.engine.core.system.objfac.spring.ApplicationContextPentahoSystemRegisterer" scope="singleton"/>
+
+  <bean id="IScheduler2" class="org.pentaho.platform.scheduler2.quartz.QuartzScheduler" scope="singleton">
+    <pen:publish as-type="INTERFACES">
+      <pen:attributes>
+        <pen:attr key="priority" value="50"/>
+      </pen:attributes>
+    </pen:publish>
+  </bean>
+
+  <bean id="ISchedulerService2" class="org.pentaho.platform.web.http.api.resources.services.SchedulerService" scope="prototype"/>
+
+  <bean class="org.pentaho.platform.scheduler2.action.ActionRunner" scope="prototype">
+    <pen:publish as-type="INTERFACES"/>
+  </bean>
+
+  <bean class="org.pentaho.platform.scheduler2.action.SchedulerOutputPathResolver" scope="prototype">
+    <pen:publish as-type="INTERFACES"/>
+  </bean>
+
+  <bean id="blockoutaction" class="org.pentaho.platform.scheduler2.blockout.BlockoutAction" scope="prototype"/>
+
+  <util:map id="ActionClassToBeanMapping">
+    <entry key="org.pentaho.platform.scheduler2.blockout.BlockoutAction" value="blockoutaction"/>
+  </util:map>
+
+  <bean id="IActionClassResolver" class="org.pentaho.platform.api.scheduler2.DefaultActionClassResolver" scope="singleton">
+    <property name="actionClassMapping" ref="ActionClassToBeanMapping"/>
+    <pen:publish as-type="INTERFACES">
+      <pen:attributes>
+        <pen:attr key="priority" value="100"/>
+      </pen:attributes>
+    </pen:publish>
+  </bean>
+
+  <bean id="IBlockoutManager" class="org.pentaho.platform.scheduler2.blockout.PentahoBlockoutManager"/>
+
+  <bean class="org.pentaho.platform.web.http.api.resources.SchedulerResource"/>
+  <bean class="org.pentaho.platform.web.http.api.resources.BlockoutResource"/>
+  <bean class="org.pentaho.platform.JaxbContextResolver"/>
+  <bean class="com.crosswalkdata.scheduler.rest.SchedulerJsonProvider"/>
+  <bean class="com.crosswalkdata.scheduler.rest.StrictJsonUnmarshallers"/>
+  <bean class="org.pentaho.platform.scheduler2.quartz.BlockingQuartzJob"/>
+  <bean class="org.pentaho.platform.scheduler2.quartz.QuartzSchedulerAvailability"/>
+
+  <bean id="IJobScheduleRequest" class="org.pentaho.platform.web.http.api.resources.JobScheduleRequest"/>
+
+  <bean id="IExportHelper" class="org.pentaho.platform.plugin.services.exporter.ScheduleExportUtil"
+        init-method="registerAsHelper" lazy-init="false"/>
+
+  <bean class="org.pentaho.platform.web.http.api.resources.GenericFileResource" scope="session" autowire="constructor"/>
+
+  <bean class="org.pentaho.platform.genericfile.DefaultGenericFileService" scope="session" autowire="constructor">
+    <pen:publish as-type="INTERFACES"/>
+  </bean>
+
+  <bean class="org.pentaho.platform.genericfile.providers.repository.RepositoryFileProvider" scope="session"/>
+
+  <bean class="org.pentaho.platform.web.http.security.csrf.CsrfRequestSetConfigurationBean">
+    <pen:publish as-type="INTERFACES"/>
+    <constructor-arg>
+      <bean class="org.pentaho.platform.web.http.security.matcher.RegexRequestMatcher">
+        <constructor-arg index="0" value="^/plugin/scheduler-plugin/api/generic-files/folders/[^/]*\b.*"/>
+        <constructor-arg index="1" type="java.lang.String" value="POST"/>
+      </bean>
+    </constructor-arg>
+  </bean>
+
+  <bean id="embeddedQuartzSystemListener" class="org.pentaho.platform.scheduler2.quartz.EmbeddedQuartzSystemListener"/>
+
+  <util:list id="schedulerLifecycleListenerList" list-class="java.util.ArrayList"
+             value-type="org.pentaho.platform.api.engine.IPluginLifecycleListener">
+    <ref bean="embeddedQuartzSystemListener"/>
+  </util:list>
+</beans>

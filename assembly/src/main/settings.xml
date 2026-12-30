@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 CrossWalk Data
+     SPDX-License-Identifier: LicenseRef-CrossWalk-Proprietary -->
+<settings>
+  <cache-messages>true</cache-messages>
+  <max-age>2628001</max-age>
+  <cache>true</cache>
+</settings>
