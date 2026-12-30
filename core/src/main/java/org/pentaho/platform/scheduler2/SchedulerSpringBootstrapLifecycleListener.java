@@ -63,8 +63,29 @@ public class SchedulerSpringBootstrapLifecycleListener implements IPluginLifecyc
 
     }
 
+    /**
+     * CWBA-1380: stops what {@link #init()} started. The embedded Quartz listener's unLoaded() shuts the scheduler down;
+     * without this call its non-daemon worker threads keep the server's process alive after the web application stops.
+     * Every listener is asked, one that fails does not keep the others from stopping.
+     */
     @Override
     public void unLoaded() throws PluginLifecycleException {
-
+        Log logger = LogFactory.getLog( EmbeddedQuartzSystemListener.class );
+        IPentahoSession session = PentahoSessionHolder.getSession();
+        boolean aPluginLifeCycleListenerFailed = false;
+        List<IPluginLifecycleListener> lifecycleListenerList = PentahoSystem.get( ArrayList.class, "schedulerLifecycleListenerList", session );
+        if ( lifecycleListenerList != null ) {
+            for ( IPluginLifecycleListener lifecycleListener : lifecycleListenerList ) {
+                try {
+                    lifecycleListener.unLoaded();
+                } catch ( PluginLifecycleException | RuntimeException e ) {
+                    logger.error( " Error unloading a scheduler lifecycle listener [ " + lifecycleListener.getClass() + " ]: " + e, e );
+                    aPluginLifeCycleListenerFailed = true;
+                }
+            }
+        }
+        if ( aPluginLifeCycleListenerFailed ) {
+            throw new PluginLifecycleException( " One or more scheduler lifecycle listener failed to unload " );
+        }
     }
 }
