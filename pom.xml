@@ -38,7 +38,7 @@
     <pentaho-scheduler-plugin.version>10.1.0.0-SNAPSHOT</pentaho-scheduler-plugin.version>
     <com.github.spotbugs.annotations.version>4.2.3</com.github.spotbugs.annotations.version>
     <!-- our platform helix-10.1 and metadata builds, published to the helix-10.1 dependency registry -->
-    <platform.version>10.1.0.0-helix2</platform.version>
+    <platform.version>10.1.0.0-helix3</platform.version>
     <pentaho-metadata.version>10.1.0.0-helix1</pentaho-metadata.version>
   </properties>
 
