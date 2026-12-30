@@ -6,9 +6,8 @@ import com.crosswalkdata.platform.api.permissions.IPluginAccess;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.pentaho.platform.api.audit.AuditEvent;
-import org.pentaho.platform.engine.core.audit.AuditTrail;
-import org.pentaho.platform.engine.core.system.Engines;
-import org.pentaho.platform.engine.core.system.Engines.Engine;
+import org.pentaho.platform.api.engine.IEngines;
+import org.pentaho.platform.engine.core.system.PentahoSystem;
 import org.pentaho.platform.util.ActionUtil;
 import org.quartz.JobDataMap;
 import org.quartz.JobDetail;
@@ -83,11 +82,11 @@ public class EnginePause extends TriggerListenerSupport {
 
   private static final Log logger = LogFactory.getLog( EnginePause.class );
 
-  private final Predicate<Engine> installed;
+  private final Predicate<String> installed;
   private final LongSupplier clock;
   private final BiFunction<String, String, Optional<IPluginAccess.Missing>> permissions;
 
-  public EnginePause( Predicate<Engine> installed, LongSupplier clock ) {
+  public EnginePause( Predicate<String> installed, LongSupplier clock ) {
     this( installed, clock, ( owner, file ) -> Optional.empty() );
   }
 
@@ -95,7 +94,7 @@ public class EnginePause extends TriggerListenerSupport {
    * @param permissions the permission an owner (first) lacks to run a file (second), or empty; throws when it can't be
    *                    checked now (CWBA-1130)
    */
-  public EnginePause( Predicate<Engine> installed, LongSupplier clock,
+  public EnginePause( Predicate<String> installed, LongSupplier clock,
                       BiFunction<String, String, Optional<IPluginAccess.Missing>> permissions ) {
     this.installed = installed;
     this.clock = clock;
@@ -104,11 +103,11 @@ public class EnginePause extends TriggerListenerSupport {
 
   /** On this server: the plugin manager says which engines are installed, and the server's plugin access the rest. */
   public static EnginePause onThisServer() {
-    return new EnginePause( Engines::installed, System::currentTimeMillis, ( owner, file ) -> {
+    return new EnginePause( EnginePause::installedOnThisServer, System::currentTimeMillis, ( owner, file ) -> {
       if ( owner == null || file == null ) {
         return Optional.empty();
       }
-      IPluginAccess access = org.pentaho.platform.engine.core.system.PentahoSystem.get( IPluginAccess.class );
+      IPluginAccess access = PentahoSystem.get( IPluginAccess.class );
       if ( access == null ) {
         throw new IPluginAccess.CannotCheck( "the server's plugin access isn't available" );
       }
@@ -127,14 +126,40 @@ public class EnginePause extends TriggerListenerSupport {
    */
   public static final String NEEDS_ENGINE = "helix.needsEngine";
 
-  /** The engine the schedule needs (named, or by its file), or null. */
-  static Engine engineOf( JobDataMap data ) {
+  private static final java.util.concurrent.atomic.AtomicBoolean NO_ENGINES_WARNED =
+    new java.util.concurrent.atomic.AtomicBoolean();
+
+  /**
+   * The server's engine information (CWBA-1285). Informational: with none, one WARN is logged and the callers go on as
+   * if no schedule needed an engine, so nothing is paused or refused.
+   */
+  private static IEngines engineInfo() {
+    IEngines found = PentahoSystem.get( IEngines.class );
+    if ( found == null && NO_ENGINES_WARNED.compareAndSet( false, true ) ) {
+      logger.warn( "Nothing on this server provides " + IEngines.class.getName()
+        + ", so no schedule is paused for a missing engine. Check that platform-services is installed." );
+    }
+    return found;
+  }
+
+  /** Whether the engine's runtime is installed on this server; true when the server has no engine information. */
+  private static boolean installedOnThisServer( String engine ) {
+    IEngines info = engineInfo();
+    return info == null || info.installed( engine );
+  }
+
+  /** The id of the engine the schedule needs (named, or by its file), or null. */
+  static String engineOf( JobDataMap data ) {
+    IEngines info = engineInfo();
+    if ( info == null ) {
+      return null;
+    }
     Object named = data.get( NEEDS_ENGINE );
-    if ( named != null && Engines.byId( String.valueOf( named ) ) != null ) {
-      return Engines.byId( String.valueOf( named ) );
+    if ( named != null && info.known( String.valueOf( named ) ) ) {
+      return String.valueOf( named );
     }
     String input = inputOf( data );
-    return input == null ? null : Engines.forFile( input );
+    return input == null ? null : info.forFile( input );
   }
 
   /** The file a schedule runs, or null for one that runs an action class. */
@@ -195,7 +220,7 @@ public class EnginePause extends TriggerListenerSupport {
     JobDataMap data = job.getJobDataMap();
     logger.warn( "Not running " + job.getKey() + " this time: the permission of its owner couldn't be checked ("
       + why.getMessage() + "); the next run checks again" );
-    AuditTrail.record( AuditEvent.of( AUDIT_SKIPPED )
+    PentahoSystem.auditTrail().record( AuditEvent.of( AUDIT_SKIPPED )
       .actor( "scheduler" )
       .target( job.getKey().getName() )
       .detail( "skipped this run: " + CANNOT_CHECK + " (owner " + data.get( ActionUtil.QUARTZ_ACTIONUSER ) + ", file "
@@ -248,7 +273,7 @@ public class EnginePause extends TriggerListenerSupport {
       return;
     }
     JobDataMap data = job.getJobDataMap();
-    Engine engine = engineOf( data );
+    String engine = engineOf( data );
     boolean engineThere = engine == null || installed.test( engine );
     Object mark = data.get( PAUSED_FOR );
     if ( mark != null ) {
@@ -311,7 +336,7 @@ public class EnginePause extends TriggerListenerSupport {
     quartz.pauseJob( job.getKey() );
     Object owner = data.get( ActionUtil.QUARTZ_ACTIONUSER );
     logger.info( "Paused " + job.getKey() + ": its owner lacks the permission " + missing.permission() );
-    AuditTrail.record( AuditEvent.of( AUDIT_PAUSED )
+    PentahoSystem.auditTrail().record( AuditEvent.of( AUDIT_PAUSED )
       .actor( "scheduler" )
       .target( job.getKey().getName() )
       .detail( "paused: the owner " + owner + " lacks the permission " + missing.permission() + " (" + missing.name()
@@ -327,25 +352,25 @@ public class EnginePause extends TriggerListenerSupport {
     data.put( PAUSED_FOR_PERMISSION_NAME, missing.name() );
     quartz.addJob( job, true, true );
     quartz.pauseJob( job.getKey() );
-    AuditTrail.record( AuditEvent.of( AUDIT_PAUSED )
+    PentahoSystem.auditTrail().record( AuditEvent.of( AUDIT_PAUSED )
       .actor( "scheduler" )
       .target( job.getKey().getName() )
       .detail( "kept paused: the owner " + data.get( ActionUtil.QUARTZ_ACTIONUSER ) + " lacks the permission "
         + missing.permission() + " (" + missing.name() + ", plugin " + missing.plugin() + ")" ) );
   }
 
-  void pause( Scheduler quartz, JobDetail job, Engine engine ) throws SchedulerException {
+  void pause( Scheduler quartz, JobDetail job, String engine ) throws SchedulerException {
     JobDataMap data = job.getJobDataMap();
-    data.put( PAUSED_FOR, engine.id() );
+    data.put( PAUSED_FOR, engine );
     data.put( PAUSED_AT, String.valueOf( clock.getAsLong() ) );
     data.remove( MISSED_RUNS );
     data.remove( SKIP_BEFORE );
     quartz.addJob( job, true, true );
     quartz.pauseJob( job.getKey() );
-    logger.info( "Paused " + job.getKey() + ": it needs the " + engine.id() + " plugin, which isn't installed" );
+    logger.info( "Paused " + job.getKey() + ": it needs the " + engine + " plugin, which isn't installed" );
   }
 
-  private void resume( Scheduler quartz, JobDetail job, Engine engine ) throws SchedulerException {
+  private void resume( Scheduler quartz, JobDetail job, String engine ) throws SchedulerException {
     JobDataMap data = job.getJobDataMap();
     long now = clock.getAsLong();
     long since = parse( data.get( PAUSED_AT ), now );
@@ -372,11 +397,11 @@ public class EnginePause extends TriggerListenerSupport {
     data.put( SKIP_BEFORE, String.valueOf( nextDue == Long.MAX_VALUE ? now : nextDue ) );
     quartz.addJob( job, true, true );
     quartz.resumeJob( job.getKey() );
-    String name = engine == null ? "its" : "the " + engine.id();
+    String name = engine == null ? "its" : "the " + engine;
     String why = permission != null ? "the owner holds the permission " + permission + " again"
       : name + " plugin is installed";
     logger.info( "Resumed " + job.getKey() + ": " + why + "; " + missed + " run(s) missed while paused" );
-    AuditTrail.record( AuditEvent.of( AUDIT_RESUMED )
+    PentahoSystem.auditTrail().record( AuditEvent.of( AUDIT_RESUMED )
       .actor( "scheduler" )
       .target( job.getKey().getName() )
       .detail( "resumed: " + why + "; " + missed + " run(s) missed while paused, not made up" ) );
@@ -415,7 +440,7 @@ public class EnginePause extends TriggerListenerSupport {
       return false;
     }
     JobDataMap data = job.getJobDataMap();
-    Engine engine = engineOf( data );
+    String engine = engineOf( data );
     if ( engine != null && !installed.test( engine ) ) {
       try {
         pause( context.getScheduler(), job, engine );
