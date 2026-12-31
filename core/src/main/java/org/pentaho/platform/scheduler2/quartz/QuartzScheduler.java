@@ -126,7 +126,7 @@ public class QuartzScheduler implements IScheduler {
   public static final String QUARTZ_SCHEDULER_ERROR_0007_FAILED_TO_GET_JOB = "QuartzScheduler.ERROR_0007_FAILED_TO_GET_JOB";
   public static final String QUARTZ_SCHEDULER_ERROR_0008_SCHEDULING_IS_NOT_ALLOWED = "QuartzScheduler.ERROR_0008_SCHEDULING_IS_NOT_ALLOWED";
 
-  private static Log logger;
+  private static final Log logger = LogFactory.getLog( QuartzScheduler.class );
 
   private SchedulerFactory quartzSchedulerFactory;
 
@@ -156,8 +156,6 @@ public class QuartzScheduler implements IScheduler {
 
   public QuartzScheduler() {
     this.quartzSchedulerFactory = new StdSchedulerFactory();
-
-    logger = LogFactory.getLog( QuartzScheduler.class );
 
     logger.info( "----------------------------------------" );
     logger.info( "email-source:  " + PentahoSystem.getSystemSetting( "email-source", "pentaho" ) );
@@ -1092,35 +1090,9 @@ public class QuartzScheduler implements IScheduler {
     try {
       Scheduler scheduler = getQuartzScheduler();
       for ( String groupName : scheduler.getJobGroupNames() ) {
-        scheduler.getJobKeys( GroupMatcher.jobGroupEquals( groupName ) );
         for ( JobKey jobKey : scheduler.getJobKeys( GroupMatcher.jobGroupEquals( groupName ) ) ) {
-          String jobId = jobKey.getName();
-          Trigger trigger = getSingleJobTrigger( jobKey );
-          if ( trigger == null ) {
-            continue;
-          }
-          JobDetail jobDetail = getJobDetail( jobKey );
-          if ( jobDetail == null ) {
-            // Deleted since the keys were listed: Quartz removes a one-time schedule as soon as it has run, and this
-            // list is made before every run (blockout check), so this happens whenever schedules end together.
-            logger.debug( "Job deleted while the jobs were listed, left out: " + jobKey );
-            continue;
-          }
-          if ( isRestart( jobDetail ) ) {
-            // CWBA-1013: the scheduler's one retry of a failed run belongs to its schedule; it isn't a schedule
-            continue;
-          }
-          Job job = new Job();
-          job.setGroupName( groupName );
-          job.setUserName( jobDetail.getKey().getGroup() );
-          job.setJobParams( jobDetail.getJobDataMap().getWrappedMap() );
-
-          job.setJobId( jobId );
-          setJobTrigger( scheduler, job, trigger );
-          job.setJobName( QuartzJobKey.parse( jobId ).getJobName() );
-          setJobNextRun( job, trigger );
-          job.setLastRun( getLastRun( jobDetail ) );
-          if ( ( filter == null ) || filter.accept( job ) ) {
+          Job job = toJob( scheduler, jobKey );
+          if ( job != null && ( ( filter == null ) || filter.accept( job ) ) ) {
             jobs.add( job );
           }
         }
@@ -1130,6 +1102,71 @@ public class QuartzScheduler implements IScheduler {
         Messages.getString( QUARTZ_SCHEDULER_ERROR_0004_FAILED_TO_LIST_JOBS ), e );
     }
     return jobs;
+  }
+
+  /**
+   * CWBA-1399: the jobs with the given name (the middle part of the job id, {@link QuartzJobKey}), loading only those.
+   * {@link #getJobs(IJobFilter)} loads every job's trigger and data before its filter sees it; the scheduler finds the
+   * blockouts before every run, so with thousands of schedules each run read them all. Here the keys are listed in one
+   * query, without the job data, and only the matching jobs are read.
+   */
+  public List<IJob> getJobsNamed( String jobName ) throws SchedulerException {
+    ArrayList<IJob> jobs = new ArrayList<>();
+    try {
+      Scheduler scheduler = getQuartzScheduler();
+      for ( JobKey jobKey : scheduler.getJobKeys( GroupMatcher.anyJobGroup() ) ) {
+        if ( jobName.equals( jobNameOf( jobKey ) ) ) {
+          Job job = toJob( scheduler, jobKey );
+          if ( job != null ) {
+            jobs.add( job );
+          }
+        }
+      }
+    } catch ( org.quartz.SchedulerException e ) {
+      throw new SchedulerException(
+        Messages.getString( QUARTZ_SCHEDULER_ERROR_0004_FAILED_TO_LIST_JOBS ), e );
+    }
+    return jobs;
+  }
+
+  /** The job name in a key, or null for a key that isn't a job id ({@link QuartzJobKey}). */
+  static String jobNameOf( JobKey jobKey ) {
+    try {
+      return QuartzJobKey.parse( jobKey.getName() ).getJobName();
+    } catch ( SchedulerException | RuntimeException e ) {
+      return null;
+    }
+  }
+
+  /** The job under the key, or null when it has no trigger, was deleted meanwhile, or is a retry of a run. */
+  private Job toJob( Scheduler scheduler, JobKey jobKey ) throws org.quartz.SchedulerException, SchedulerException {
+    String jobId = jobKey.getName();
+    Trigger trigger = getSingleJobTrigger( jobKey );
+    if ( trigger == null ) {
+      return null;
+    }
+    JobDetail jobDetail = getJobDetail( jobKey );
+    if ( jobDetail == null ) {
+      // Deleted since the keys were listed: Quartz removes a one-time schedule as soon as it has run, and this
+      // list is made before every run (blockout check), so this happens whenever schedules end together.
+      logger.debug( "Job deleted while the jobs were listed, left out: " + jobKey );
+      return null;
+    }
+    if ( isRestart( jobDetail ) ) {
+      // CWBA-1013: the scheduler's one retry of a failed run belongs to its schedule; it isn't a schedule
+      return null;
+    }
+    Job job = new Job();
+    job.setGroupName( jobKey.getGroup() );
+    job.setUserName( jobDetail.getKey().getGroup() );
+    job.setJobParams( jobDetail.getJobDataMap().getWrappedMap() );
+
+    job.setJobId( jobId );
+    setJobTrigger( scheduler, job, trigger );
+    job.setJobName( QuartzJobKey.parse( jobId ).getJobName() );
+    setJobNextRun( job, trigger );
+    job.setLastRun( getLastRun( jobDetail ) );
+    return job;
   }
 
   /** 
