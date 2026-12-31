@@ -19,12 +19,12 @@ import java.util.List;
 
 import org.pentaho.platform.api.scheduler2.IBlockoutManager;
 import org.pentaho.platform.api.scheduler2.IJob;
-import org.pentaho.platform.api.scheduler2.IJobFilter;
 import org.pentaho.platform.api.scheduler2.IJobTrigger;
 import org.pentaho.platform.api.scheduler2.IScheduler;
 import org.pentaho.platform.api.scheduler2.SchedulerException;
 import org.pentaho.platform.engine.core.system.PentahoSystem;
 import org.pentaho.platform.scheduler2.quartz.BlockingQuartzJob;
+import org.pentaho.platform.scheduler2.quartz.QuartzScheduler;
 
 public class PentahoBlockoutManager implements IBlockoutManager {
 
@@ -55,14 +55,18 @@ public class PentahoBlockoutManager implements IBlockoutManager {
   @Override
   public List<IJob> getBlockOutJobs() {
     try {
-      return getScheduler().getJobs( ( IJob j ) -> {
-        if ( BLOCK_OUT_JOB_NAME.equals( j.getJobName() ) ) {
-          j.getJobTrigger().setDuration( ( (Number) j.getJobParams().get( DURATION_PARAM ) ).longValue() );
-          return true;
-        }
-        return false;
-      } );
-
+      IScheduler scheduler = getScheduler();
+      List<IJob> blockouts;
+      if ( scheduler instanceof QuartzScheduler ) {
+        // CWBA-1399: runs before every run; only the blockouts are read, not every schedule
+        blockouts = ( (QuartzScheduler) scheduler ).getJobsNamed( BLOCK_OUT_JOB_NAME );
+      } else {
+        blockouts = scheduler.getJobs( ( IJob j ) -> BLOCK_OUT_JOB_NAME.equals( j.getJobName() ) );
+      }
+      for ( IJob j : blockouts ) {
+        j.getJobTrigger().setDuration( ( (Number) j.getJobParams().get( DURATION_PARAM ) ).longValue() );
+      }
+      return blockouts;
     } catch ( SchedulerException e ) {
       throw new RuntimeException( e );
     }
