@@ -130,14 +130,15 @@ public class EnginePause extends TriggerListenerSupport {
     new java.util.concurrent.atomic.AtomicBoolean();
 
   /**
-   * The server's engine information (CWBA-1285). Informational: with none, one WARN is logged and the callers go on as
-   * if no schedule needed an engine, so nothing is paused or refused.
+   * The server's engine information (CWBA-1285). With none, one WARN is logged: nothing new is paused, and a schedule
+   * already paused for its engine stays paused and doesn't run.
    */
   private static IEngines engineInfo() {
     IEngines found = PentahoSystem.get( IEngines.class );
     if ( found == null && NO_ENGINES_WARNED.compareAndSet( false, true ) ) {
       logger.warn( "Nothing on this server provides " + IEngines.class.getName()
-        + ", so no schedule is paused for a missing engine. Check that platform-services is installed." );
+        + ", so no schedule is paused for a missing engine, and the ones paused for one stay paused. Check that "
+        + "platform-services is installed." );
     }
     return found;
   }
@@ -277,6 +278,9 @@ public class EnginePause extends TriggerListenerSupport {
     boolean engineThere = engine == null || installed.test( engine );
     Object mark = data.get( PAUSED_FOR );
     if ( mark != null ) {
+      if ( engineInfo() == null ) {
+        return; // CWBA-1285: without engine information, a schedule paused for its engine stays paused
+      }
       if ( engineThere ) {
         IPluginAccess.Missing missing = permissionMissing( data, asked );
         if ( missing != null ) {
@@ -440,6 +444,12 @@ public class EnginePause extends TriggerListenerSupport {
       return false;
     }
     JobDataMap data = job.getJobDataMap();
+    if ( data.get( PAUSED_FOR ) != null && engineInfo() == null ) {
+      // CWBA-1285: still marked paused for its engine, and whether that engine is back can't be told: no run
+      logger.info( "Not running " + job.getKey() + ": it is paused for the " + data.get( PAUSED_FOR )
+        + " plugin, and this server has no engine information" );
+      return true;
+    }
     String engine = engineOf( data );
     if ( engine != null && !installed.test( engine ) ) {
       try {

@@ -429,4 +429,42 @@ public class EnginePauseTest {
     assertFalse( "the run is not refused", engines.vetoJobExecution( null, context( report, T0 ) ) );
     assertEquals( Trigger.TriggerState.NORMAL, state( report ) );
   }
+
+  /**
+   * CWBA-1285 (review): a schedule paused for its engine stays paused while the server has no engine information: no
+   * resume, no "plugin is installed" audit, and its runs don't go through.
+   */
+  @Test
+  public void withoutEngineInformationAPausedScheduleStaysPausedAndDoesNotRun() throws Exception {
+    JobKey report = schedule( "Sales", "/public/sales.prpt" );
+    installed.remove( "reporting" );
+    assertEquals( 1, engines.reconcile( quartz ).paused );
+    assertEquals( Trigger.TriggerState.PAUSED, state( report ) );
+    assertEquals( "reporting", data( report ).get( EnginePause.PAUSED_FOR ) );
+
+    engineInfo.remove();
+    installed.add( "reporting" );
+    java.util.List<AuditEvent> audited = new java.util.ArrayList<>();
+    IPentahoObjectRegistration registered = PentahoSystem.registerObject( new IAuditTrail() {
+      @Override
+      public void record( AuditEvent.Builder event ) {
+        audited.add( event.build() );
+      }
+
+      @Override
+      public boolean isQuiet() {
+        return false;
+      }
+    }, IPentahoRegistrableObjectFactory.Types.INTERFACES );
+    try {
+      EnginePause.Outcome out = engines.reconcile( quartz );
+      assertEquals( 0, out.resumed );
+      assertEquals( Trigger.TriggerState.PAUSED, state( report ) );
+      assertEquals( "reporting", data( report ).get( EnginePause.PAUSED_FOR ) );
+      assertTrue( "no resume audit", audited.isEmpty() );
+      assertTrue( "the run doesn't go through", engines.vetoJobExecution( null, context( report, T0 ) ) );
+    } finally {
+      registered.remove();
+    }
+  }
 }
