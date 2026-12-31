@@ -5,7 +5,7 @@ package org.pentaho.platform.scheduler2.quartz;
 import com.crosswalkdata.platform.api.permissions.IPluginAccess;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
-import org.pentaho.platform.api.audit.AuditEvent;
+import com.crosswalkdata.platform.api.audit.AuditEvent;
 import org.pentaho.platform.api.engine.IEngines;
 import org.pentaho.platform.engine.core.system.PentahoSystem;
 import org.pentaho.platform.util.ActionUtil;
