@@ -62,6 +62,9 @@ public class BlockingQuartzJobTest {
 
   @Before
   public void setUp() throws Exception {
+    // another test class that ran a job earlier on this thread may have left its MDC context (the order of classes
+    // differs between machines); testMDCContext expects to start with none
+    org.slf4j.MDC.clear();
     mockery = new Mockery() {
       {
         setImposteriser( ClassImposteriser.INSTANCE );
