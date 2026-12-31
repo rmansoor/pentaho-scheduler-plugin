@@ -19,7 +19,6 @@ ehthumbs.db
 Thumbs.db
 /.settings
 /dev-lib
-/gwt-unitCache
 /war
 /.project
 /.classpath

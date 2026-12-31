@@ -22,7 +22,6 @@
 
   <external-resources>
     <file context="requirejs">content/scheduler-plugin/resources/scheduler-plugin-require-js-cfg.js</file>
-    <file context="mantle">content/scheduler-plugin/resources/gwt/schedulerplugin.nocache.js</file>
   </external-resources>
 
 </plugin>
