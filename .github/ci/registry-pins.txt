@@ -6,7 +6,7 @@
 # version: change the version in the poms and the line here together.
 # Format: <groupId>:<artifactId>:<version>[:<classifier>]  <sha256 of the jar>
 # Platform modules: crosswalk-helix/helix-10.1-deps run 52653094943 (rmansoor/pentaho-platform helix-10.1 c5c94efd33a5).
-pentaho:pentaho-platform-api:10.1.0.0-helix3  1fe85cad58d935b63d0e3d9a7fb6cc38bc66518e8d22bdbe979ab45767ef02d5
+pentaho:pentaho-platform-api:10.1.0.0-helix3 1fe85cad58d935b63d0e3d9a7fb6cc38bc66518e8d22bdbe979ab45767ef02d0
 pentaho:pentaho-platform-core:10.1.0.0-helix3  1c0cc30fef1d957556cc27453f9e5ba12c2d9f19be392aaefcfe20a7c161c62c
 pentaho:pentaho-platform-core:10.1.0.0-helix3:tests  dd5539bb5277b8d1b12cb7c0650d28f09496ff4228fd393b33dd18a82cf92f33
 pentaho:pentaho-platform-extensions:10.1.0.0-helix3  7d808c7ebe7c4d068bf7b6cafaa1a31c9b6a5cefe1c483c922c31ff59520019a
