@@ -5,7 +5,12 @@ package org.pentaho.platform.scheduler2.quartz;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-import org.pentaho.platform.engine.core.system.Engines.Engine;
+import org.pentaho.platform.api.audit.AuditEvent;
+import org.pentaho.platform.api.audit.IAuditTrail;
+import org.pentaho.platform.api.engine.IEngines;
+import org.pentaho.platform.api.engine.IPentahoObjectRegistration;
+import org.pentaho.platform.api.engine.IPentahoRegistrableObjectFactory;
+import org.pentaho.platform.engine.core.system.PentahoSystem;
 import org.pentaho.platform.util.ActionUtil;
 import org.quartz.CronScheduleBuilder;
 import org.quartz.Job;
@@ -22,7 +27,9 @@ import org.quartz.TriggerKey;
 import org.quartz.impl.StdSchedulerFactory;
 
 import java.util.Date;
-import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
@@ -48,7 +55,12 @@ public class EnginePauseTest {
   private static final long T0 = 1_800_000_000_000L; // a fixed "now"
 
   private Scheduler quartz;
-  private final Set<Engine> installed = EnumSet.allOf( Engine.class );
+  private static final String REPORTING = "reporting";
+  private static final String PIPELINES = "pipelines";
+  private static final List<String> ALL = List.of( REPORTING, PIPELINES, "analysis" );
+
+  private final Set<String> installed = new HashSet<>( ALL );
+  private IPentahoObjectRegistration engineInfo;
   private final AtomicLong now = new AtomicLong( T0 );
   private EnginePause engines;
 
@@ -60,10 +72,44 @@ public class EnginePauseTest {
     p.put( "org.quartz.jobStore.class", "org.quartz.simpl.RAMJobStore" );
     quartz = new StdSchedulerFactory( p ).getScheduler(); // not started: nothing fires during the test
     engines = new EnginePause( installed::contains, now::get );
+    engineInfo = PentahoSystem.registerObject( new TestEngines(), IPentahoRegistrableObjectFactory.Types.INTERFACES );
+  }
+
+  /** The platform's engine information, for the file types the tests use. */
+  private static final class TestEngines implements IEngines {
+    @Override
+    public String forFile( String nameOrType ) {
+      String type = nameOrType.substring( nameOrType.lastIndexOf( '.' ) + 1 ).toLowerCase( Locale.ROOT );
+      switch ( type ) {
+        case "prpt":
+        case "prpti":
+        case "xtable":
+          return REPORTING;
+        case "ktr":
+        case "kjb":
+          return PIPELINES;
+        case "xview":
+        case "xanalyzer":
+          return "analysis";
+        default:
+          return null;
+      }
+    }
+
+    @Override
+    public boolean known( String id ) {
+      return ALL.contains( id );
+    }
+
+    @Override
+    public boolean installed( String id ) {
+      return true;
+    }
   }
 
   @After
   public void tearDown() throws Exception {
+    engineInfo.remove();
     quartz.shutdown();
   }
 
@@ -91,7 +137,7 @@ public class EnginePauseTest {
     JobKey report = schedule( "Sales", "/public/Sales.prpt" );
     JobKey pipeline = schedule( "Load", "/public/load.ktr" );
     JobKey other = schedule( "Notes", "/public/notes.xaction" );
-    installed.remove( Engine.REPORTING );
+    installed.remove( REPORTING );
 
     EnginePause.Outcome out = engines.reconcile( quartz );
 
@@ -109,11 +155,11 @@ public class EnginePauseTest {
   @Test
   public void theyResumeWhenTheEngineIsBackWithTheMissedRunsCountedNotMadeUp() throws Exception {
     JobKey report = schedule( "Sales", "/public/Sales.prpt" );
-    installed.remove( Engine.REPORTING );
+    installed.remove( REPORTING );
     engines.reconcile( quartz );
 
     now.set( T0 + 5 * HOUR + 60_000 ); // five hourly due times later
-    installed.add( Engine.REPORTING );
+    installed.add( REPORTING );
     EnginePause.Outcome out = engines.reconcile( quartz );
 
     assertEquals( 1, out.resumed );
@@ -131,11 +177,11 @@ public class EnginePauseTest {
   public void aSchedulePausedByAPersonStaysPaused() throws Exception {
     JobKey report = schedule( "Sales", "/public/Sales.prpt" );
     quartz.pauseJob( report );
-    installed.remove( Engine.REPORTING );
+    installed.remove( REPORTING );
     assertEquals( 0, engines.reconcile( quartz ).paused );
     assertFalse( "no mark: the scheduler didn't pause it", data( report ).containsKey( EnginePause.PAUSED_FOR ) );
 
-    installed.add( Engine.REPORTING );
+    installed.add( REPORTING );
     assertEquals( 0, engines.reconcile( quartz ).resumed );
     assertEquals( Trigger.TriggerState.PAUSED, state( report ) );
   }
@@ -143,7 +189,7 @@ public class EnginePauseTest {
   @Test
   public void aRunForAMissingEnginePausesItsScheduleInsteadOfFailing() throws Exception {
     JobKey report = schedule( "Sales", "/public/Sales.prpt" );
-    installed.remove( Engine.REPORTING );
+    installed.remove( REPORTING );
     JobExecutionContext context = context( report, T0 );
 
     assertTrue( "the run is vetoed, so it can't fail", engines.vetoJobExecution( null, context ) );
@@ -154,10 +200,10 @@ public class EnginePauseTest {
   @Test
   public void theCatchUpRunAfterAResumeDoesntRunButLaterOnesDo() throws Exception {
     JobKey report = schedule( "Sales", "/public/Sales.prpt" );
-    installed.remove( Engine.REPORTING );
+    installed.remove( REPORTING );
     engines.reconcile( quartz );
     now.set( T0 + 3 * HOUR + 10 );
-    installed.add( Engine.REPORTING );
+    installed.add( REPORTING );
     engines.reconcile( quartz );
 
     assertTrue( engines.vetoJobExecution( null, context( report, T0 + 3 * HOUR + 20 ) ) );
@@ -175,7 +221,7 @@ public class EnginePauseTest {
   public void theFileIsFoundInAnOldStreamProviderToo() {
     JobDataMap data = new JobDataMap();
     data.put( ActionUtil.QUARTZ_STREAMPROVIDER, "input file = /public/a/Load orders.kjb:outputFile = /home/suzy/x.*" );
-    assertEquals( Engine.PIPELINES, EnginePause.engineOf( data ) );
+    assertEquals( PIPELINES, EnginePause.engineOf( data ) );
     assertNull( EnginePause.engineOf( new JobDataMap() ) );
   }
 
@@ -184,7 +230,7 @@ public class EnginePauseTest {
   public void aScheduleCanNameTheEngineItNeeds() throws Exception {
     JobDataMap data = new JobDataMap();
     data.put( EnginePause.NEEDS_ENGINE, "pipelines" );
-    assertEquals( Engine.PIPELINES, EnginePause.engineOf( data ) );
+    assertEquals( PIPELINES, EnginePause.engineOf( data ) );
     data.put( EnginePause.NEEDS_ENGINE, "olap" );
     assertNull( "an unknown name is ignored", EnginePause.engineOf( data ) );
 
@@ -192,7 +238,7 @@ public class EnginePauseTest {
       .usingJobData( EnginePause.NEEDS_ENGINE, "pipelines" ).usingJobData( "datasetId", "orders" ).storeDurably().build();
     quartz.scheduleJob( job, TriggerBuilder.newTrigger().withIdentity( "Refresh Orders", "suzy" ).forJob( job )
       .startAt( new Date( T0 ) ).withSchedule( SimpleScheduleBuilder.repeatHourlyForever() ).build() );
-    installed.remove( Engine.PIPELINES );
+    installed.remove( PIPELINES );
     assertEquals( 1, engines.reconcile( quartz ).paused );
     assertEquals( "pipelines", data( job.getKey() ).getString( EnginePause.PAUSED_FOR ) );
   }
@@ -286,12 +332,12 @@ public class EnginePauseTest {
   public void anEngineThatComesBackWhileThePermissionIsStillMissingKeepsThePauseForThePermission() throws Exception {
     EnginePause pause = withPermissions();
     JobKey pats = owned( "Load", "pat", "/public/load.ktr" );
-    installed.remove( Engine.PIPELINES );
+    installed.remove( PIPELINES );
     pause.reconcile( quartz );
     assertEquals( "pipelines", data( pats ).getString( EnginePause.PAUSED_FOR ) );
 
     lacking.put( "pat", "pipelines.run" );
-    installed.add( Engine.PIPELINES );
+    installed.add( PIPELINES );
     assertEquals( 0, pause.reconcile( quartz ).resumed );
     assertEquals( Trigger.TriggerState.PAUSED, state( pats ) );
     assertFalse( data( pats ).containsKey( EnginePause.PAUSED_FOR ) );
@@ -304,11 +350,20 @@ public class EnginePauseTest {
       throw new com.crosswalkdata.platform.api.permissions.IPluginAccess.CannotCheck( "no role service" );
     } );
     JobKey pats = owned( "Load", "pat", "/public/load.ktr" );
-    java.util.List<org.pentaho.platform.api.audit.AuditEvent> audited = new java.util.ArrayList<>();
-    org.pentaho.platform.api.audit.IAuditLog log = audited::add;
-    org.pentaho.platform.api.engine.IPentahoObjectRegistration registered =
-      org.pentaho.platform.engine.core.system.PentahoSystem.registerObject( log,
-        org.pentaho.platform.api.engine.IPentahoRegistrableObjectFactory.Types.INTERFACES );
+    java.util.List<AuditEvent> audited = new java.util.ArrayList<>();
+    IAuditTrail trail = new IAuditTrail() {
+      @Override
+      public void record( AuditEvent.Builder event ) {
+        audited.add( event.build() );
+      }
+
+      @Override
+      public boolean isQuiet() {
+        return false;
+      }
+    };
+    IPentahoObjectRegistration registered =
+      PentahoSystem.registerObject( trail, IPentahoRegistrableObjectFactory.Types.INTERFACES );
     try {
       // the sweep decides nothing on a guess
       assertEquals( 0, pause.reconcile( quartz ).paused );
@@ -352,5 +407,64 @@ public class EnginePauseTest {
     assertTrue( pause.vetoJobExecution( null, context( pats, T0 ) ) );
     down.set( false );
     assertFalse( pause.vetoJobExecution( null, context( pats, T0 + HOUR ) ) );
+  }
+
+  /** CWBA-1285: with nothing providing IEngines, no engine is known: nothing is paused or refused. */
+  @Test
+  public void withoutEngineInformationNothingIsPausedOrRefused() throws Exception {
+    engineInfo.remove();
+    JobKey report = schedule( "Sales", "/public/sales.prpt" );
+    JobKey load = schedule( "Load", "/public/load.ktr" );
+    JobDataMap named = new JobDataMap();
+    named.put( EnginePause.NEEDS_ENGINE, "pipelines" );
+    installed.clear();
+
+    assertNull( EnginePause.engineOf( data( report ) ) );
+    assertNull( EnginePause.engineOf( named ) );
+    EnginePause.Outcome out = engines.reconcile( quartz );
+    assertEquals( 0, out.paused );
+    assertEquals( Trigger.TriggerState.NORMAL, state( report ) );
+    assertEquals( Trigger.TriggerState.NORMAL, state( load ) );
+    assertFalse( data( report ).containsKey( EnginePause.PAUSED_FOR ) );
+    assertFalse( "the run is not refused", engines.vetoJobExecution( null, context( report, T0 ) ) );
+    assertEquals( Trigger.TriggerState.NORMAL, state( report ) );
+  }
+
+  /**
+   * CWBA-1285 (review): a schedule paused for its engine stays paused while the server has no engine information: no
+   * resume, no "plugin is installed" audit, and its runs don't go through.
+   */
+  @Test
+  public void withoutEngineInformationAPausedScheduleStaysPausedAndDoesNotRun() throws Exception {
+    JobKey report = schedule( "Sales", "/public/sales.prpt" );
+    installed.remove( "reporting" );
+    assertEquals( 1, engines.reconcile( quartz ).paused );
+    assertEquals( Trigger.TriggerState.PAUSED, state( report ) );
+    assertEquals( "reporting", data( report ).get( EnginePause.PAUSED_FOR ) );
+
+    engineInfo.remove();
+    installed.add( "reporting" );
+    java.util.List<AuditEvent> audited = new java.util.ArrayList<>();
+    IPentahoObjectRegistration registered = PentahoSystem.registerObject( new IAuditTrail() {
+      @Override
+      public void record( AuditEvent.Builder event ) {
+        audited.add( event.build() );
+      }
+
+      @Override
+      public boolean isQuiet() {
+        return false;
+      }
+    }, IPentahoRegistrableObjectFactory.Types.INTERFACES );
+    try {
+      EnginePause.Outcome out = engines.reconcile( quartz );
+      assertEquals( 0, out.resumed );
+      assertEquals( Trigger.TriggerState.PAUSED, state( report ) );
+      assertEquals( "reporting", data( report ).get( EnginePause.PAUSED_FOR ) );
+      assertTrue( "no resume audit", audited.isEmpty() );
+      assertTrue( "the run doesn't go through", engines.vetoJobExecution( null, context( report, T0 ) ) );
+    } finally {
+      registered.remove();
+    }
   }
 }
