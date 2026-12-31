@@ -31,7 +31,7 @@ PentahoSystem which is initialized after Spring
        xmlns:ws="http://jax-ws.dev.java.net/spring/core"
        xmlns:wss="http://jax-ws.dev.java.net/spring/servlet"
        xmlns:pen="http://www.pentaho.com/schema/pentaho-system"
-       xmlns:swm="http://www.hitachivantara.com/schema/security/web/model/spring"
+       xmlns:hsw="http://www.pentaho.com/schema/security-web"
        xsi:schemaLocation="
             http://www.springframework.org/schema/beans http://www.springframework.org/schema/beans/spring-beans-4.3.xsd
             http://www.springframework.org/schema/util http://www.springframework.org/schema/util/spring-util-4.3.xsd
@@ -39,7 +39,7 @@ PentahoSystem which is initialized after Spring
             http://www.springframework.org/schema/context http://www.springframework.org/schema/context/spring-context-4.3.xsd
             http://jax-ws.dev.java.net/spring/core http://jax-ws.dev.java.net/spring/core.xsd
             http://jax-ws.dev.java.net/spring/servlet http://jax-ws.dev.java.net/spring/servlet.xsd
-            http://www.hitachivantara.com/schema/security/web/model/spring http://www.hitachivantara.com/schema/security/web/model/spring/hv-swm-spring.xsd"
+            http://www.pentaho.com/schema/security-web http://www.pentaho.com/schema/security-web/hsw-spring.xsd"
        default-lazy-init="true">
 
 
@@ -114,14 +114,14 @@ PentahoSystem which is initialized after Spring
   </bean>
 
   <!-- CSRF protection. To disable, comment out the bean. -->
-  <bean class="com.hitachivantara.security.web.impl.model.csrf.CsrfRequestSetConfigurationPojo">
+  <bean class="com.crosswalkdata.platform.security.web.model.csrf.CsrfRequestSetConfigurationPojo">
     <pen:publish as-type="INTERFACES"/>
 
     <constructor-arg>
       <!--
           POST /plugin/scheduler-plugin/api/generic-files/folders/:home:admin
         -->
-      <swm:regex-request-matcher pattern="^/plugin/scheduler-plugin/api/generic-files/folders/[^/]*\b.*"
+      <hsw:regex-request-matcher pattern="^/plugin/scheduler-plugin/api/generic-files/folders/[^/]*\b.*"
               methods="POST"/>
   </constructor-arg>
 </bean>
