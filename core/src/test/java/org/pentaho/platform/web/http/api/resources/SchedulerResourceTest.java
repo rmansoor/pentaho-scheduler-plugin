@@ -14,7 +14,7 @@
 
 package org.pentaho.platform.web.http.api.resources;
 
-import com.google.gwt.thirdparty.guava.common.collect.Maps;
+import com.google.common.collect.Maps;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;

@@ -10,7 +10,6 @@ To build the project locally you check-out the following project.  Since the pip
 artifacts in you local m2 repository.
 
 **NOTE:** You should be using the "scheduler-plugin" branch for all of these projects.
-pentaho-commons-gwt-modules
 pentaho-platform
 pentaho-scheduler-plugin
 
