@@ -1,11 +1,11 @@
 name: server-jars
 
-# Builds the scheduler plugin's core jar and runs its unit tests, for pull requests to helix/11.1 and pushes to it
-# (CWBA-503).
+# Builds the scheduler plugin's core jar and runs its unit tests, then the plugin zip, for pull requests to helix/11.1
+# and pushes to it (CWBA-503, CWBA-1401).
 #
-# A push to helix/11.1 keeps the jar and its POM as the artifact "server-jars". rmansoor/pentaho-platform's
-# patched-libraries workflow publishes them to the registry the Pentaho Server build reads, and the server build puts the
-# jar over the stock one in the scheduler plugin's lib folder. Not published from here: that registry belongs to
+# A push to helix/11.1 keeps the jar, the plugin zip and their POMs as the artifact "server-jars".
+# rmansoor/pentaho-platform's patched-libraries workflow publishes them to the registry the Pentaho Server build reads,
+# and the server build unpacks the zip as the scheduler plugin. Not published from here: that registry belongs to
 # pentaho-platform, and GitHub lets a workflow's own token publish Maven packages only to the workflow's own repository.
 
 on:
@@ -133,13 +133,15 @@ jobs:
           HELIX_TEST_PG_URL: jdbc:postgresql://localhost:5432/scheduler_test
           HELIX_TEST_PG_USER: helix
           HELIX_TEST_PG_PASSWORD: helix-ci
-        run: .github/ci-mvn.sh -B -ntp -pl core -am verify
+        run: .github/ci-mvn.sh -B -ntp -pl core,assembly -am verify
 
-      - name: Collect the jar and its POM
+      - name: Collect the jar, the plugin zip and their POMs
         run: |
           mkdir server-jars
           cp core/target/pentaho-scheduler-core-11.1.0.0-SNAPSHOT.jar server-jars/pentaho-scheduler-core.jar
           cp core/pom.xml server-jars/pentaho-scheduler-core.pom
+          cp assembly/target/pentaho-scheduler-plugin-11.1.0.0-SNAPSHOT.zip server-jars/pentaho-scheduler-plugin.zip
+          cp assembly/pom.xml server-jars/pentaho-scheduler-plugin.pom
 
       - uses: actions/upload-artifact@v4
         with:
