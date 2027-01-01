@@ -64,3 +64,5 @@ For example, 1,000 runs of 0.1 s due together with 5 s acceptable lateness need 
 Measured on PostgreSQL 16 with 3 servers of 10 threads each (CWBA-611, a laptop): 60 schedules due together started
 0.12 s late (median), 0.33 s at p95; 1,000 runs of 0.1 s due together started about 4 s late (median) and 10 s at p95,
 because 30 threads need at least 3.3 s for them.
+
+<!-- CWBA-1318 probe: docs-only change, do not merge -->
