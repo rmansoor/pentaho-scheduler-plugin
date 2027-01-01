@@ -28,3 +28,5 @@ target/
 .idea/
 pentaho.log
 null*db
+
+# CWBA-1318 probe 1
